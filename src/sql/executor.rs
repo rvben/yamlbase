@@ -7938,7 +7938,27 @@ impl QueryExecutor {
                     "COUNT" => crate::yaml::schema::SqlType::BigInt, // COUNT returns i64
                     "SUM" => crate::yaml::schema::SqlType::Double,   // SUM returns double
                     "AVG" => crate::yaml::schema::SqlType::Double,
-                    "MIN" | "MAX" => crate::yaml::schema::SqlType::Text, // Depends on input type, default to text
+                    "MIN" | "MAX" => {
+                        // For MIN/MAX, try to infer the type from the argument expression
+                        if let FunctionArguments::List(args) = &func.args {
+                            if args.args.len() == 1 {
+                                if let FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Identifier(ident))) = &args.args[0] {
+                                    // Try to get the column type if it's a simple column reference
+                                    // Try to find the column type from storage
+                                    let db_arc = self.storage.database();
+                                    if let Ok(database) = db_arc.try_read() {
+                                        for table in database.tables.values() {
+                                            if let Some(col) = table.columns.iter().find(|c| c.name == ident.value) {
+                                                return col.sql_type.clone();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Default to the column's actual type or Integer for numeric columns
+                        crate::yaml::schema::SqlType::Integer
+                    }
                     _ => crate::yaml::schema::SqlType::Text,
                 }
             }
