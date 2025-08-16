@@ -6610,6 +6610,278 @@ impl QueryExecutor {
                     })
                 }
             }
+            "POWER" | "POW" => {
+                // Power function: POWER(base, exponent)
+                if let FunctionArguments::List(args) = &func.args {
+                    if args.args.len() == 2 {
+                        if let (
+                            FunctionArg::Unnamed(FunctionArgExpr::Expr(base_expr)),
+                            FunctionArg::Unnamed(FunctionArgExpr::Expr(exp_expr)),
+                        ) = (&args.args[0], &args.args[1])
+                        {
+                            let base_val = self.evaluate_constant_expr(base_expr)?;
+                            let exp_val = self.evaluate_constant_expr(exp_expr)?;
+                            
+                            match (&base_val, &exp_val) {
+                                (Value::Integer(b), Value::Integer(e)) => {
+                                    let result = (*b as f64).powf(*e as f64);
+                                    Ok(Value::Double(result))
+                                }
+                                (Value::Double(b), Value::Double(e)) => {
+                                    Ok(Value::Double(b.powf(*e)))
+                                }
+                                (Value::Float(b), Value::Float(e)) => {
+                                    Ok(Value::Double((*b as f64).powf(*e as f64)))
+                                }
+                                (Value::Integer(b), Value::Double(e)) => {
+                                    Ok(Value::Double((*b as f64).powf(*e)))
+                                }
+                                (Value::Double(b), Value::Integer(e)) => {
+                                    Ok(Value::Double(b.powf(*e as f64)))
+                                }
+                                (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+                                _ => Err(YamlBaseError::Database {
+                                    message: "POWER requires numeric arguments".to_string(),
+                                }),
+                            }
+                        } else {
+                            Err(YamlBaseError::Database {
+                                message: "Invalid arguments for POWER".to_string(),
+                            })
+                        }
+                    } else {
+                        Err(YamlBaseError::Database {
+                            message: "POWER requires exactly 2 arguments".to_string(),
+                        })
+                    }
+                } else {
+                    Err(YamlBaseError::Database {
+                        message: "POWER requires arguments".to_string(),
+                    })
+                }
+            }
+            "SQRT" => {
+                // Square root function
+                if let FunctionArguments::List(args) = &func.args {
+                    if args.args.len() == 1 {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0] {
+                            let num_val = self.evaluate_constant_expr(num_expr)?;
+                            match num_val {
+                                Value::Integer(n) => {
+                                    if n >= 0 {
+                                        Ok(Value::Double((n as f64).sqrt()))
+                                    } else {
+                                        Ok(Value::Null) // Square root of negative number
+                                    }
+                                }
+                                Value::Double(d) => {
+                                    if d >= 0.0 {
+                                        Ok(Value::Double(d.sqrt()))
+                                    } else {
+                                        Ok(Value::Null)
+                                    }
+                                }
+                                Value::Float(f) => {
+                                    if f >= 0.0 {
+                                        Ok(Value::Double((f as f64).sqrt()))
+                                    } else {
+                                        Ok(Value::Null)
+                                    }
+                                }
+                                Value::Null => Ok(Value::Null),
+                                _ => Err(YamlBaseError::Database {
+                                    message: "SQRT requires numeric argument".to_string(),
+                                }),
+                            }
+                        } else {
+                            Err(YamlBaseError::Database {
+                                message: "Invalid argument for SQRT".to_string(),
+                            })
+                        }
+                    } else {
+                        Err(YamlBaseError::Database {
+                            message: "SQRT requires exactly one argument".to_string(),
+                        })
+                    }
+                } else {
+                    Err(YamlBaseError::Database {
+                        message: "SQRT requires arguments".to_string(),
+                    })
+                }
+            }
+            "LOG" => {
+                // Natural logarithm
+                if let FunctionArguments::List(args) = &func.args {
+                    if args.args.len() == 1 {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0] {
+                            let num_val = self.evaluate_constant_expr(num_expr)?;
+                            match num_val {
+                                Value::Integer(n) => {
+                                    if n > 0 {
+                                        Ok(Value::Double((n as f64).ln()))
+                                    } else {
+                                        Ok(Value::Null) // Log of non-positive number
+                                    }
+                                }
+                                Value::Double(d) => {
+                                    if d > 0.0 {
+                                        Ok(Value::Double(d.ln()))
+                                    } else {
+                                        Ok(Value::Null)
+                                    }
+                                }
+                                Value::Float(f) => {
+                                    if f > 0.0 {
+                                        Ok(Value::Double((f as f64).ln()))
+                                    } else {
+                                        Ok(Value::Null)
+                                    }
+                                }
+                                Value::Null => Ok(Value::Null),
+                                _ => Err(YamlBaseError::Database {
+                                    message: "LOG requires numeric argument".to_string(),
+                                }),
+                            }
+                        } else {
+                            Err(YamlBaseError::Database {
+                                message: "Invalid argument for LOG".to_string(),
+                            })
+                        }
+                    } else {
+                        Err(YamlBaseError::Database {
+                            message: "LOG requires exactly one argument".to_string(),
+                        })
+                    }
+                } else {
+                    Err(YamlBaseError::Database {
+                        message: "LOG requires arguments".to_string(),
+                    })
+                }
+            }
+            "EXP" => {
+                // Exponential function (e^x)
+                if let FunctionArguments::List(args) = &func.args {
+                    if args.args.len() == 1 {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0] {
+                            let num_val = self.evaluate_constant_expr(num_expr)?;
+                            match num_val {
+                                Value::Integer(n) => Ok(Value::Double((n as f64).exp())),
+                                Value::Double(d) => Ok(Value::Double(d.exp())),
+                                Value::Float(f) => Ok(Value::Double((f as f64).exp())),
+                                Value::Null => Ok(Value::Null),
+                                _ => Err(YamlBaseError::Database {
+                                    message: "EXP requires numeric argument".to_string(),
+                                }),
+                            }
+                        } else {
+                            Err(YamlBaseError::Database {
+                                message: "Invalid argument for EXP".to_string(),
+                            })
+                        }
+                    } else {
+                        Err(YamlBaseError::Database {
+                            message: "EXP requires exactly one argument".to_string(),
+                        })
+                    }
+                } else {
+                    Err(YamlBaseError::Database {
+                        message: "EXP requires arguments".to_string(),
+                    })
+                }
+            }
+            "SIN" => {
+                // Sine function
+                if let FunctionArguments::List(args) = &func.args {
+                    if args.args.len() == 1 {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0] {
+                            let num_val = self.evaluate_constant_expr(num_expr)?;
+                            match num_val {
+                                Value::Integer(n) => Ok(Value::Double((n as f64).sin())),
+                                Value::Double(d) => Ok(Value::Double(d.sin())),
+                                Value::Float(f) => Ok(Value::Double((f as f64).sin())),
+                                Value::Null => Ok(Value::Null),
+                                _ => Err(YamlBaseError::Database {
+                                    message: "SIN requires numeric argument".to_string(),
+                                }),
+                            }
+                        } else {
+                            Err(YamlBaseError::Database {
+                                message: "Invalid argument for SIN".to_string(),
+                            })
+                        }
+                    } else {
+                        Err(YamlBaseError::Database {
+                            message: "SIN requires exactly one argument".to_string(),
+                        })
+                    }
+                } else {
+                    Err(YamlBaseError::Database {
+                        message: "SIN requires arguments".to_string(),
+                    })
+                }
+            }
+            "COS" => {
+                // Cosine function
+                if let FunctionArguments::List(args) = &func.args {
+                    if args.args.len() == 1 {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0] {
+                            let num_val = self.evaluate_constant_expr(num_expr)?;
+                            match num_val {
+                                Value::Integer(n) => Ok(Value::Double((n as f64).cos())),
+                                Value::Double(d) => Ok(Value::Double(d.cos())),
+                                Value::Float(f) => Ok(Value::Double((f as f64).cos())),
+                                Value::Null => Ok(Value::Null),
+                                _ => Err(YamlBaseError::Database {
+                                    message: "COS requires numeric argument".to_string(),
+                                }),
+                            }
+                        } else {
+                            Err(YamlBaseError::Database {
+                                message: "Invalid argument for COS".to_string(),
+                            })
+                        }
+                    } else {
+                        Err(YamlBaseError::Database {
+                            message: "COS requires exactly one argument".to_string(),
+                        })
+                    }
+                } else {
+                    Err(YamlBaseError::Database {
+                        message: "COS requires arguments".to_string(),
+                    })
+                }
+            }
+            "TAN" => {
+                // Tangent function
+                if let FunctionArguments::List(args) = &func.args {
+                    if args.args.len() == 1 {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0] {
+                            let num_val = self.evaluate_constant_expr(num_expr)?;
+                            match num_val {
+                                Value::Integer(n) => Ok(Value::Double((n as f64).tan())),
+                                Value::Double(d) => Ok(Value::Double(d.tan())),
+                                Value::Float(f) => Ok(Value::Double((f as f64).tan())),
+                                Value::Null => Ok(Value::Null),
+                                _ => Err(YamlBaseError::Database {
+                                    message: "TAN requires numeric argument".to_string(),
+                                }),
+                            }
+                        } else {
+                            Err(YamlBaseError::Database {
+                                message: "Invalid argument for TAN".to_string(),
+                            })
+                        }
+                    } else {
+                        Err(YamlBaseError::Database {
+                            message: "TAN requires exactly one argument".to_string(),
+                        })
+                    }
+                } else {
+                    Err(YamlBaseError::Database {
+                        message: "TAN requires arguments".to_string(),
+                    })
+                }
+            }
             _ => {
                 // Check if this is a window function (has OVER clause)
                 if let Some(_window_spec) = &func.over {
@@ -7750,7 +8022,8 @@ impl QueryExecutor {
     fn is_aggregate_function(&self, func_name: &str) -> bool {
         matches!(
             func_name.to_uppercase().as_str(),
-            "COUNT" | "SUM" | "AVG" | "MIN" | "MAX"
+            "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" | "STDDEV" | "STDDEV_POP" | "STDDEV_SAMP" 
+            | "VARIANCE" | "VAR_POP" | "VAR_SAMP" | "GROUP_CONCAT" | "STRING_AGG"
         )
     }
 
@@ -8254,6 +8527,262 @@ impl QueryExecutor {
                             } else {
                                 Err(YamlBaseError::Database {
                                     message: "MAX requires exactly one argument".to_string(),
+                                })
+                            }
+                        } else {
+                            Err(YamlBaseError::NotImplemented(
+                                "Unsupported function arguments".to_string(),
+                            ))
+                        }
+                    }
+                    "STDDEV" | "STDDEV_SAMP" => {
+                        // Standard deviation (sample)
+                        if let FunctionArguments::List(args) = &func.args {
+                            if args.args.len() == 1 {
+                                match &args.args[0] {
+                                    FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => {
+                                        let mut values = Vec::new();
+                                        for row in rows {
+                                            let value = self.get_expr_value(expr, row, table)?;
+                                            match value {
+                                                Value::Integer(i) => values.push(i as f64),
+                                                Value::Double(d) => values.push(d),
+                                                Value::Float(f) => values.push(f as f64),
+                                                Value::Decimal(d) => values.push(d.to_f64().unwrap_or(0.0)),
+                                                Value::Null => {} // Skip NULL values
+                                                _ => return Err(YamlBaseError::Database {
+                                                    message: "STDDEV requires numeric values".to_string(),
+                                                }),
+                                            }
+                                        }
+                                        
+                                        let stddev = if values.len() > 1 {
+                                            let mean = values.iter().sum::<f64>() / values.len() as f64;
+                                            let variance = values.iter()
+                                                .map(|v| (v - mean).powi(2))
+                                                .sum::<f64>() / (values.len() - 1) as f64; // Sample stddev
+                                            variance.sqrt()
+                                        } else {
+                                            0.0
+                                        };
+                                        
+                                        let col_name = format!("STDDEV({})", self.expr_to_string(expr));
+                                        Ok((col_name, Value::Double(stddev)))
+                                    }
+                                    _ => Err(YamlBaseError::NotImplemented(
+                                        "Unsupported STDDEV argument".to_string(),
+                                    )),
+                                }
+                            } else {
+                                Err(YamlBaseError::Database {
+                                    message: "STDDEV requires exactly one argument".to_string(),
+                                })
+                            }
+                        } else {
+                            Err(YamlBaseError::NotImplemented(
+                                "Unsupported function arguments".to_string(),
+                            ))
+                        }
+                    }
+                    "STDDEV_POP" => {
+                        // Standard deviation (population)
+                        if let FunctionArguments::List(args) = &func.args {
+                            if args.args.len() == 1 {
+                                match &args.args[0] {
+                                    FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => {
+                                        let mut values = Vec::new();
+                                        for row in rows {
+                                            let value = self.get_expr_value(expr, row, table)?;
+                                            match value {
+                                                Value::Integer(i) => values.push(i as f64),
+                                                Value::Double(d) => values.push(d),
+                                                Value::Float(f) => values.push(f as f64),
+                                                Value::Decimal(d) => values.push(d.to_f64().unwrap_or(0.0)),
+                                                Value::Null => {} // Skip NULL values
+                                                _ => return Err(YamlBaseError::Database {
+                                                    message: "STDDEV_POP requires numeric values".to_string(),
+                                                }),
+                                            }
+                                        }
+                                        
+                                        let stddev = if !values.is_empty() {
+                                            let mean = values.iter().sum::<f64>() / values.len() as f64;
+                                            let variance = values.iter()
+                                                .map(|v| (v - mean).powi(2))
+                                                .sum::<f64>() / values.len() as f64; // Population stddev
+                                            variance.sqrt()
+                                        } else {
+                                            0.0
+                                        };
+                                        
+                                        let col_name = format!("STDDEV_POP({})", self.expr_to_string(expr));
+                                        Ok((col_name, Value::Double(stddev)))
+                                    }
+                                    _ => Err(YamlBaseError::NotImplemented(
+                                        "Unsupported STDDEV_POP argument".to_string(),
+                                    )),
+                                }
+                            } else {
+                                Err(YamlBaseError::Database {
+                                    message: "STDDEV_POP requires exactly one argument".to_string(),
+                                })
+                            }
+                        } else {
+                            Err(YamlBaseError::NotImplemented(
+                                "Unsupported function arguments".to_string(),
+                            ))
+                        }
+                    }
+                    "VARIANCE" | "VAR_SAMP" => {
+                        // Variance (sample)
+                        if let FunctionArguments::List(args) = &func.args {
+                            if args.args.len() == 1 {
+                                match &args.args[0] {
+                                    FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => {
+                                        let mut values = Vec::new();
+                                        for row in rows {
+                                            let value = self.get_expr_value(expr, row, table)?;
+                                            match value {
+                                                Value::Integer(i) => values.push(i as f64),
+                                                Value::Double(d) => values.push(d),
+                                                Value::Float(f) => values.push(f as f64),
+                                                Value::Decimal(d) => values.push(d.to_f64().unwrap_or(0.0)),
+                                                Value::Null => {} // Skip NULL values
+                                                _ => return Err(YamlBaseError::Database {
+                                                    message: "VARIANCE requires numeric values".to_string(),
+                                                }),
+                                            }
+                                        }
+                                        
+                                        let variance = if values.len() > 1 {
+                                            let mean = values.iter().sum::<f64>() / values.len() as f64;
+                                            values.iter()
+                                                .map(|v| (v - mean).powi(2))
+                                                .sum::<f64>() / (values.len() - 1) as f64 // Sample variance
+                                        } else {
+                                            0.0
+                                        };
+                                        
+                                        let col_name = format!("VARIANCE({})", self.expr_to_string(expr));
+                                        Ok((col_name, Value::Double(variance)))
+                                    }
+                                    _ => Err(YamlBaseError::NotImplemented(
+                                        "Unsupported VARIANCE argument".to_string(),
+                                    )),
+                                }
+                            } else {
+                                Err(YamlBaseError::Database {
+                                    message: "VARIANCE requires exactly one argument".to_string(),
+                                })
+                            }
+                        } else {
+                            Err(YamlBaseError::NotImplemented(
+                                "Unsupported function arguments".to_string(),
+                            ))
+                        }
+                    }
+                    "VAR_POP" => {
+                        // Variance (population)
+                        if let FunctionArguments::List(args) = &func.args {
+                            if args.args.len() == 1 {
+                                match &args.args[0] {
+                                    FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => {
+                                        let mut values = Vec::new();
+                                        for row in rows {
+                                            let value = self.get_expr_value(expr, row, table)?;
+                                            match value {
+                                                Value::Integer(i) => values.push(i as f64),
+                                                Value::Double(d) => values.push(d),
+                                                Value::Float(f) => values.push(f as f64),
+                                                Value::Decimal(d) => values.push(d.to_f64().unwrap_or(0.0)),
+                                                Value::Null => {} // Skip NULL values
+                                                _ => return Err(YamlBaseError::Database {
+                                                    message: "VAR_POP requires numeric values".to_string(),
+                                                }),
+                                            }
+                                        }
+                                        
+                                        let variance = if !values.is_empty() {
+                                            let mean = values.iter().sum::<f64>() / values.len() as f64;
+                                            values.iter()
+                                                .map(|v| (v - mean).powi(2))
+                                                .sum::<f64>() / values.len() as f64 // Population variance
+                                        } else {
+                                            0.0
+                                        };
+                                        
+                                        let col_name = format!("VAR_POP({})", self.expr_to_string(expr));
+                                        Ok((col_name, Value::Double(variance)))
+                                    }
+                                    _ => Err(YamlBaseError::NotImplemented(
+                                        "Unsupported VAR_POP argument".to_string(),
+                                    )),
+                                }
+                            } else {
+                                Err(YamlBaseError::Database {
+                                    message: "VAR_POP requires exactly one argument".to_string(),
+                                })
+                            }
+                        } else {
+                            Err(YamlBaseError::NotImplemented(
+                                "Unsupported function arguments".to_string(),
+                            ))
+                        }
+                    }
+                    "GROUP_CONCAT" | "STRING_AGG" => {
+                        // String aggregation
+                        if let FunctionArguments::List(args) = &func.args {
+                            if !args.args.is_empty() {
+                                match &args.args[0] {
+                                    FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => {
+                                        let separator = if args.args.len() > 1 {
+                                            // Second argument is separator
+                                            match &args.args[1] {
+                                                FunctionArg::Unnamed(FunctionArgExpr::Expr(sep_expr)) => {
+                                                    match self.evaluate_constant_expr(sep_expr) {
+                                                        Ok(Value::Text(s)) => s,
+                                                        _ => ",".to_string(), // Default separator
+                                                    }
+                                                }
+                                                _ => ",".to_string(),
+                                            }
+                                        } else {
+                                            ",".to_string() // Default separator
+                                        };
+                                        
+                                        let mut string_values = Vec::new();
+                                        for row in rows {
+                                            let value = self.get_expr_value(expr, row, table)?;
+                                            if !matches!(value, Value::Null) {
+                                                let str_val = match value {
+                                                    Value::Text(s) => s,
+                                                    Value::Integer(i) => i.to_string(),
+                                                    Value::Double(d) => d.to_string(),
+                                                    Value::Float(f) => f.to_string(),
+                                                    Value::Boolean(b) => b.to_string(),
+                                                    Value::Date(d) => d.to_string(),
+                                                    Value::Timestamp(dt) => dt.to_string(),
+                                                    Value::Time(t) => t.to_string(),
+                                                    Value::Decimal(dec) => dec.to_string(),
+                                                    Value::Uuid(uuid) => uuid.to_string(),
+                                                    Value::Json(json) => json.to_string(),
+                                                    Value::Null => continue,
+                                                };
+                                                string_values.push(str_val);
+                                            }
+                                        }
+                                        
+                                        let result = string_values.join(&separator);
+                                        let col_name = format!("GROUP_CONCAT({})", self.expr_to_string(expr));
+                                        Ok((col_name, Value::Text(result)))
+                                    }
+                                    _ => Err(YamlBaseError::NotImplemented(
+                                        "Unsupported GROUP_CONCAT argument".to_string(),
+                                    )),
+                                }
+                            } else {
+                                Err(YamlBaseError::Database {
+                                    message: "GROUP_CONCAT requires at least one argument".to_string(),
                                 })
                             }
                         } else {
