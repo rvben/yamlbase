@@ -9,6 +9,10 @@ use crate::YamlBaseError;
 use crate::config::Config;
 use crate::database::{Storage, Value};
 use crate::protocol::postgres_extended::ExtendedProtocol;
+use crate::protocol::postgres_catalog::PostgresCatalog;
+use crate::protocol::postgres_information_schema::PostgresInformationSchema;
+use crate::protocol::postgres_copy::PostgresCopyProtocol;
+use crate::protocol::postgres_functions::PostgresFunctionProtocol;
 use crate::sql::{QueryExecutor, parse_sql};
 use crate::yaml::schema::SqlType;
 
@@ -17,6 +21,8 @@ pub struct PostgresProtocol {
     executor: QueryExecutor,
     _database_name: String,
     extended_protocol: ExtendedProtocol,
+    catalog: PostgresCatalog,
+    information_schema: PostgresInformationSchema,
 }
 
 #[derive(Debug, Default)]
@@ -29,12 +35,32 @@ struct ConnectionState {
 
 impl PostgresProtocol {
     pub async fn new(config: Arc<Config>, storage: Arc<Storage>) -> crate::Result<Self> {
-        let executor = QueryExecutor::new(storage).await?;
+        let executor = QueryExecutor::new(storage.clone()).await?;
+        
+        // Initialize catalog and information schema with user tables
+        let mut catalog = PostgresCatalog::new();
+        let mut information_schema = PostgresInformationSchema::new();
+        
+        // Add user tables to catalog and information schema
+        let db_arc = storage.database();
+        let db = db_arc.read().await;
+        
+        let mut table_oid = 16384; // Start user table OIDs at 16384 (above system range)
+        for (table_name, table) in &db.tables {
+            catalog.add_user_table(table_name, table_oid, &table.columns);
+            information_schema.add_user_table(table_name, &table.columns);
+            table_oid += 1;
+        }
+        
+        drop(db);
+        
         Ok(Self {
             config,
             executor,
-            _database_name: String::new(), // Will be set later if needed
+            _database_name: String::new(),
             extended_protocol: ExtendedProtocol::new(),
+            catalog,
+            information_schema,
         })
     }
 
@@ -155,6 +181,11 @@ impl PostgresProtocol {
                     close_buf.put_u8(b'3');
                     close_buf.put_u32(4);
                     stream.write_all(&close_buf).await?;
+                }
+                b'F' => {
+                    // Function call
+                    PostgresFunctionProtocol::handle_function_call(&mut stream, &buffer[5..length + 1])
+                        .await?;
                 }
                 b'X' => {
                     // Terminate
@@ -292,7 +323,7 @@ impl PostgresProtocol {
     async fn send_auth_ok(
         &self,
         stream: &mut TcpStream,
-        _state: &ConnectionState,
+        state: &ConnectionState,
     ) -> crate::Result<()> {
         // Authentication OK
         let mut buf = BytesMut::new();
@@ -309,7 +340,7 @@ impl PostgresProtocol {
         buf.put_u32(67890); // Secret key
         stream.write_all(&buf).await?;
 
-        // Send parameter status messages
+        // Send parameter status messages - enhanced for better compatibility
         self.send_parameter_status(stream, "server_version", "14.0")
             .await?;
         self.send_parameter_status(stream, "server_encoding", "UTF8")
@@ -319,6 +350,18 @@ impl PostgresProtocol {
         self.send_parameter_status(stream, "DateStyle", "ISO, MDY")
             .await?;
         self.send_parameter_status(stream, "TimeZone", "UTC")
+            .await?;
+        self.send_parameter_status(stream, "integer_datetimes", "on")
+            .await?;
+        self.send_parameter_status(stream, "IntervalStyle", "postgres")
+            .await?;
+        self.send_parameter_status(stream, "standard_conforming_strings", "on")
+            .await?;
+        self.send_parameter_status(stream, "application_name", "")
+            .await?;
+        self.send_parameter_status(stream, "is_superuser", "off")
+            .await?;
+        self.send_parameter_status(stream, "session_authorization", &state.username.clone().unwrap_or_default())
             .await?;
 
         // Ready for query
@@ -358,6 +401,47 @@ impl PostgresProtocol {
 
     async fn handle_query(&self, stream: &mut TcpStream, query: &str) -> crate::Result<()> {
         debug!("Executing query: {}", query);
+
+        // Check for COPY commands
+        if PostgresCopyProtocol::is_copy_command(query) {
+            match PostgresCopyProtocol::parse_copy_command(query) {
+                Ok(copy_cmd) => {
+                    // Execute the SELECT query from the COPY command
+                    match parse_sql(&copy_cmd.select_query) {
+                        Ok(statements) if !statements.is_empty() => {
+                            match self.executor.execute(&statements[0]).await {
+                                Ok(result) => {
+                                    PostgresCopyProtocol::handle_copy_to_stdout(stream, &result, copy_cmd.format).await?;
+                                    self.send_ready_for_query(stream).await?;
+                                    return Ok(());
+                                }
+                                Err(e) => {
+                                    self.send_error(stream, "XX000", &e.to_string()).await?;
+                                }
+                            }
+                        }
+                        Ok(_) => {
+                            self.send_error(stream, "42601", "Invalid COPY statement").await?;
+                        }
+                        Err(e) => {
+                            self.send_error(stream, "42601", &format!("Syntax error in COPY: {}", e)).await?;
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.send_error(stream, "42601", &e.to_string()).await?;
+                }
+            }
+            self.send_ready_for_query(stream).await?;
+            return Ok(());
+        }
+
+        // Check for catalog queries
+        if let Some(result) = self.handle_catalog_query(query).await? {
+            self.send_query_result(stream, &result).await?;
+            self.send_ready_for_query(stream).await?;
+            return Ok(());
+        }
 
         // Parse SQL
         let statements = match parse_sql(query) {
@@ -519,5 +603,124 @@ impl PostgresProtocol {
         Ok(std::str::from_utf8(&data[..end])
             .map_err(|_| YamlBaseError::Protocol("Invalid UTF-8 in password".to_string()))?
             .to_string())
+    }
+
+    async fn handle_catalog_query(&self, query: &str) -> crate::Result<Option<crate::sql::executor::QueryResult>> {
+        let query_upper = query.trim().to_uppercase();
+        
+        // Handle pg_catalog queries
+        if query_upper.contains("PG_TYPE") {
+            return Ok(Some(self.catalog.query_pg_type(Some(query))));
+        }
+        
+        if query_upper.contains("PG_CLASS") {
+            return Ok(Some(self.catalog.query_pg_class(Some(query))));
+        }
+        
+        if query_upper.contains("PG_ATTRIBUTE") {
+            return Ok(Some(self.catalog.query_pg_attribute(Some(query))));
+        }
+        
+        if query_upper.contains("PG_NAMESPACE") {
+            return Ok(Some(self.catalog.query_pg_namespace()));
+        }
+        
+        if query_upper.contains("PG_DATABASE") {
+            return Ok(Some(self.catalog.query_pg_database()));
+        }
+        
+        // Handle information_schema queries
+        if query_upper.contains("INFORMATION_SCHEMA.TABLES") {
+            return Ok(Some(self.information_schema.query_tables(Some(query))));
+        }
+        
+        if query_upper.contains("INFORMATION_SCHEMA.COLUMNS") {
+            return Ok(Some(self.information_schema.query_columns(Some(query))));
+        }
+        
+        if query_upper.contains("INFORMATION_SCHEMA.SCHEMATA") {
+            return Ok(Some(self.information_schema.query_schemata(Some(query))));
+        }
+        
+        // Handle common introspection queries
+        if query_upper.contains("SELECT VERSION()") {
+            let result = crate::sql::executor::QueryResult {
+                columns: vec!["version".to_string()],
+                column_types: vec![SqlType::Text],
+                rows: vec![vec![Value::Text("PostgreSQL 14.0 (YamlBase Mock Server)".to_string())]],
+            };
+            return Ok(Some(result));
+        }
+        
+        if query_upper.contains("SELECT CURRENT_DATABASE()") {
+            let result = crate::sql::executor::QueryResult {
+                columns: vec!["current_database".to_string()],
+                column_types: vec![SqlType::Text],
+                rows: vec![vec![Value::Text("postgres".to_string())]],
+            };
+            return Ok(Some(result));
+        }
+        
+        if query_upper.contains("SELECT CURRENT_SCHEMA()") {
+            let result = crate::sql::executor::QueryResult {
+                columns: vec!["current_schema".to_string()],
+                column_types: vec![SqlType::Text],
+                rows: vec![vec![Value::Text("public".to_string())]],
+            };
+            return Ok(Some(result));
+        }
+        
+        if query_upper.contains("SHOW ") {
+            return self.handle_show_command(query).await;
+        }
+        
+        Ok(None)
+    }
+    
+    async fn handle_show_command(&self, query: &str) -> crate::Result<Option<crate::sql::executor::QueryResult>> {
+        let query_upper = query.trim().to_uppercase();
+        
+        if query_upper.contains("SHOW SERVER_VERSION") || query_upper.contains("SHOW server_version") {
+            let result = crate::sql::executor::QueryResult {
+                columns: vec!["server_version".to_string()],
+                column_types: vec![SqlType::Text],
+                rows: vec![vec![Value::Text("14.0".to_string())]],
+            };
+            return Ok(Some(result));
+        }
+        
+        if query_upper.contains("SHOW CLIENT_ENCODING") || query_upper.contains("SHOW client_encoding") {
+            let result = crate::sql::executor::QueryResult {
+                columns: vec!["client_encoding".to_string()],
+                column_types: vec![SqlType::Text],
+                rows: vec![vec![Value::Text("UTF8".to_string())]],
+            };
+            return Ok(Some(result));
+        }
+        
+        if query_upper.contains("SHOW TIMEZONE") || query_upper.contains("SHOW timezone") {
+            let result = crate::sql::executor::QueryResult {
+                columns: vec!["TimeZone".to_string()],
+                column_types: vec![SqlType::Text],
+                rows: vec![vec![Value::Text("UTC".to_string())]],
+            };
+            return Ok(Some(result));
+        }
+        
+        if query_upper.contains("SHOW ALL") {
+            let result = crate::sql::executor::QueryResult {
+                columns: vec!["name".to_string(), "setting".to_string(), "description".to_string()],
+                column_types: vec![SqlType::Text, SqlType::Text, SqlType::Text],
+                rows: vec![
+                    vec![Value::Text("server_version".to_string()), Value::Text("14.0".to_string()), Value::Text("PostgreSQL version".to_string())],
+                    vec![Value::Text("client_encoding".to_string()), Value::Text("UTF8".to_string()), Value::Text("Client character encoding".to_string())],
+                    vec![Value::Text("TimeZone".to_string()), Value::Text("UTC".to_string()), Value::Text("Time zone".to_string())],
+                    vec![Value::Text("DateStyle".to_string()), Value::Text("ISO, MDY".to_string()), Value::Text("Date display style".to_string())],
+                ],
+            };
+            return Ok(Some(result));
+        }
+        
+        Ok(None)
     }
 }
