@@ -10,6 +10,7 @@ use crate::config::Config;
 use crate::database::{Storage, Value};
 use crate::protocol::postgres_extended::ExtendedProtocol;
 use crate::sql::{QueryExecutor, parse_sql};
+use crate::yaml::schema::SqlType;
 
 pub struct PostgresProtocol {
     config: Arc<Config>,
@@ -35,6 +36,26 @@ impl PostgresProtocol {
             _database_name: String::new(), // Will be set later if needed
             extended_protocol: ExtendedProtocol::new(),
         })
+    }
+
+    /// Map SqlType to PostgreSQL type OID
+    fn sql_type_to_oid(sql_type: &SqlType) -> u32 {
+        match sql_type {
+            SqlType::Integer => 23,          // INT4
+            SqlType::BigInt => 20,            // INT8
+            SqlType::Char(_) => 1042,         // BPCHAR
+            SqlType::Varchar(_) => 1043,      // VARCHAR
+            SqlType::Text => 25,              // TEXT
+            SqlType::Timestamp => 1114,       // TIMESTAMP
+            SqlType::Date => 1082,            // DATE
+            SqlType::Time => 1083,            // TIME
+            SqlType::Boolean => 16,           // BOOL
+            SqlType::Decimal(_, _) => 1700,   // NUMERIC
+            SqlType::Float => 700,            // FLOAT4
+            SqlType::Double => 701,           // FLOAT8
+            SqlType::Uuid => 2950,            // UUID
+            SqlType::Json => 114,             // JSON
+        }
     }
 
     pub async fn handle_connection(&mut self, mut stream: TcpStream) -> crate::Result<()> {
@@ -390,9 +411,13 @@ impl PostgresProtocol {
                 buf.put_u32(0); // Table OID
                 buf.put_u16(i as u16); // Column number
 
-                // For simple protocol, we always send text format, so declare as text
-                // to match the text data we send
-                buf.put_u32(25); // text OID
+                // Get the proper type OID based on the column's SQL type
+                let type_oid = if i < result.column_types.len() {
+                    Self::sql_type_to_oid(&result.column_types[i])
+                } else {
+                    25 // Default to TEXT if no type info
+                };
+                buf.put_u32(type_oid);
 
                 buf.put_i16(-1); // Type size
                 buf.put_i32(-1); // Type modifier
