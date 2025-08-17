@@ -1,3 +1,5 @@
+#![allow(clippy::collapsible_if)]
+
 use chrono::{self, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use regex::Regex;
 use rust_decimal::prelude::*;
@@ -11569,12 +11571,12 @@ impl QueryExecutor {
                     // Evaluate binary operations like price * quantity, amount + tax, etc.
                     let left_val = self.extract_column_values_for_aggregate(
                         left,
-                        &[row.clone()],
+                        std::slice::from_ref(row),
                         column_mapping,
                     )?;
                     let right_val = self.extract_column_values_for_aggregate(
                         right,
-                        &[row.clone()],
+                        std::slice::from_ref(row),
                         column_mapping,
                     )?;
 
@@ -11615,7 +11617,7 @@ impl QueryExecutor {
                     // Support unary operations like -price, +amount
                     let operand_vals = self.extract_column_values_for_aggregate(
                         expr,
-                        &[row.clone()],
+                        std::slice::from_ref(row),
                         column_mapping,
                     )?;
                     if operand_vals.is_empty() {
