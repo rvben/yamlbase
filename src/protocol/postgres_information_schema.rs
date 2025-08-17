@@ -326,10 +326,9 @@ impl PostgresInformationSchema {
                 {
                     continue;
                 }
-                if let Some(table_name) = self.extract_table_name_from_where(where_clause) {
-                    if column.table_name != table_name {
+                if let Some(table_name) = self.extract_table_name_from_where(where_clause)
+                    && column.table_name != table_name {
                         continue;
-                    }
                 }
             }
 

@@ -1109,10 +1109,9 @@ fn infer_types_in_expr(
 
             // If the pattern is a parameter, mark it as text
             if let Expr::Value(SqlValue::Placeholder(s)) = &**pattern {
-                if let Some(num_str) = s.strip_prefix('$') {
-                    if let Ok(param_num) = num_str.parse::<usize>() {
+                if let Some(num_str) = s.strip_prefix('$')
+                    && let Ok(param_num) = num_str.parse::<usize>() {
                         parameter_types.insert(param_num, SqlType::Text);
-                    }
                 }
             } else {
                 infer_types_in_expr(pattern, parameter_types);

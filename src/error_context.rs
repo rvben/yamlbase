@@ -1,5 +1,4 @@
 // Error context module for enhanced error messages
-#![allow(clippy::collapsible_if)]
 
 use std::fmt;
 

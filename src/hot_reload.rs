@@ -1,5 +1,3 @@
-#![allow(clippy::collapsible_if)]
-
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -306,11 +304,10 @@ tables:
         for _ in 0..5 {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let db = database.read().await;
-            if let Some(users_table) = db.tables.get("users") {
-                if users_table.rows.len() == 2 {
+            if let Some(users_table) = db.tables.get("users")
+                && users_table.rows.len() == 2 {
                     success = true;
                     break;
-                }
             }
         }
         assert!(success, "Hot reload did not update the data");

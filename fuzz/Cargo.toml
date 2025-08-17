@@ -45,3 +45,33 @@ name = "fuzz_filter_parser"
 path = "fuzz_targets/fuzz_filter_parser.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "fuzz_sql_injection"
+path = "fuzz_targets/fuzz_sql_injection.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_boundary_values"
+path = "fuzz_targets/fuzz_boundary_values.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_unicode_edge_cases"
+path = "fuzz_targets/fuzz_unicode_edge_cases.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_protocol_corruption"
+path = "fuzz_targets/fuzz_protocol_corruption.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_yaml_schema_attacks"
+path = "fuzz_targets/fuzz_yaml_schema_attacks.rs"
+test = false
+doc = false

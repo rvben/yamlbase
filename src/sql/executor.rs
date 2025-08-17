@@ -1,5 +1,3 @@
-#![allow(clippy::collapsible_if)]
-
 use chrono::{self, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use regex::Regex;
 use rust_decimal::prelude::*;
@@ -12090,10 +12088,9 @@ impl QueryExecutor {
     /// Safely parse numeric values with proper handling of scientific notation and overflow
     fn parse_numeric_value_safely(&self, n: &str) -> crate::Result<Value> {
         // First try to parse as integer if it looks like one (no decimal point or scientific notation)
-        if !n.contains('.') && !n.to_lowercase().contains('e') {
-            if let Ok(i) = n.parse::<i64>() {
+        if !n.contains('.') && !n.to_lowercase().contains('e')
+            && let Ok(i) = n.parse::<i64>() {
                 return Ok(Value::Integer(i));
-            }
         }
 
         // Try to parse as float/double, but check for scientific notation limits
@@ -12791,8 +12788,8 @@ impl QueryExecutor {
             for order_expr in order_by {
                 if let Expr::Identifier(ident) = &order_expr.expr {
                     let column_name = &ident.value;
-                    if let Some(column_idx) = columns.iter().position(|col| col == column_name) {
-                        if let (Some(val_a), Some(val_b)) = (a.get(column_idx), b.get(column_idx)) {
+                    if let Some(column_idx) = columns.iter().position(|col| col == column_name)
+                        && let (Some(val_a), Some(val_b)) = (a.get(column_idx), b.get(column_idx)) {
                             let cmp = val_a.compare(val_b).unwrap_or(std::cmp::Ordering::Equal);
                             let final_cmp = if let Some(sqlparser::ast::OrderByExpr {
                                 asc: Some(false),
@@ -12807,7 +12804,6 @@ impl QueryExecutor {
                             if final_cmp != std::cmp::Ordering::Equal {
                                 return final_cmp;
                             }
-                        }
                     }
                 }
             }

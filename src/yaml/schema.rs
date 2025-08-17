@@ -1,5 +1,3 @@
-#![allow(clippy::collapsible_if)]
-
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
