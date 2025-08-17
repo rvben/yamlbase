@@ -1,3 +1,5 @@
+#![allow(clippy::collapsible_if)]
+
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
