@@ -7,6 +7,11 @@ pub mod server;
 pub mod sql;
 pub mod yaml;
 
+// Developer experience modules
+pub mod error_context;
+pub mod hot_reload;
+pub mod query_logger;
+
 // Make test_utils available for integration tests
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
@@ -40,6 +45,12 @@ pub enum YamlBaseError {
 
     #[error("Not implemented: {0}")]
     NotImplemented(String),
+
+    #[error("Table not found: {0}")]
+    TableNotFound(String),
+
+    #[error("Column not found: {0}")]
+    ColumnNotFound(String),
 }
 
 pub type Result<T> = std::result::Result<T, YamlBaseError>;
