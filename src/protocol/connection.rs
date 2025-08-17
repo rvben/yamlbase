@@ -24,7 +24,7 @@ impl Connection {
                 protocol.handle_connection(stream).await
             }
             Protocol::Mysql => {
-                let protocol =
+                let mut protocol =
                     MySqlProtocol::new(self.config.clone(), self.storage.clone()).await?;
                 protocol.handle_connection(stream).await
             }

@@ -320,6 +320,80 @@ impl Value {
                 Decimal::from_f32(*a).map(|a_decimal| a_decimal.cmp(b))
             }
 
+            // Handle Text to Numeric type coercion for comparisons
+            (Value::Text(a), Value::Integer(b)) => {
+                // Try to parse text as integer, otherwise fall back to string comparison
+                if let Ok(a_int) = a.parse::<i64>() {
+                    Some(a_int.cmp(b))
+                } else {
+                    // If text can't be parsed as number, convert number to text for comparison
+                    Some(a.cmp(&b.to_string()))
+                }
+            }
+            (Value::Integer(a), Value::Text(b)) => {
+                // Try to parse text as integer, otherwise fall back to string comparison
+                if let Ok(b_int) = b.parse::<i64>() {
+                    Some(a.cmp(&b_int))
+                } else {
+                    // If text can't be parsed as number, convert number to text for comparison
+                    Some(a.to_string().cmp(b))
+                }
+            }
+            (Value::Text(a), Value::Double(b)) => {
+                // Try to parse text as double, otherwise fall back to string comparison
+                if let Ok(a_double) = a.parse::<f64>() {
+                    a_double.partial_cmp(b)
+                } else {
+                    // If text can't be parsed as number, convert number to text for comparison
+                    Some(a.cmp(&b.to_string()))
+                }
+            }
+            (Value::Double(a), Value::Text(b)) => {
+                // Try to parse text as double, otherwise fall back to string comparison
+                if let Ok(b_double) = b.parse::<f64>() {
+                    a.partial_cmp(&b_double)
+                } else {
+                    // If text can't be parsed as number, convert number to text for comparison
+                    Some(a.to_string().cmp(b))
+                }
+            }
+            (Value::Text(a), Value::Float(b)) => {
+                // Try to parse text as float, otherwise fall back to string comparison
+                if let Ok(a_float) = a.parse::<f32>() {
+                    a_float.partial_cmp(b)
+                } else {
+                    // If text can't be parsed as number, convert number to text for comparison
+                    Some(a.cmp(&b.to_string()))
+                }
+            }
+            (Value::Float(a), Value::Text(b)) => {
+                // Try to parse text as float, otherwise fall back to string comparison
+                if let Ok(b_float) = b.parse::<f32>() {
+                    a.partial_cmp(&b_float)
+                } else {
+                    // If text can't be parsed as number, convert number to text for comparison
+                    Some(a.to_string().cmp(b))
+                }
+            }
+            (Value::Text(a), Value::Decimal(b)) => {
+                // Try to parse text as decimal, otherwise fall back to string comparison
+                if let Ok(a_decimal) = a.parse::<Decimal>() {
+                    Some(a_decimal.cmp(b))
+                } else {
+                    // If text can't be parsed as number, convert number to text for comparison
+                    Some(a.cmp(&b.to_string()))
+                }
+            }
+            (Value::Decimal(a), Value::Text(b)) => {
+                // Try to parse text as decimal, otherwise fall back to string comparison
+                if let Ok(b_decimal) = b.parse::<Decimal>() {
+                    Some(a.cmp(&b_decimal))
+                } else {
+                    // If text can't be parsed as number, convert number to text for comparison
+                    Some(a.to_string().cmp(b))
+                }
+            }
+
             _ => None,
         }
     }
