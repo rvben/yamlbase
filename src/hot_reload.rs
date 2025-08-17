@@ -67,16 +67,14 @@ impl HotReloadManager {
             Config::default()
                 .with_poll_interval(Duration::from_secs(1))
                 .with_compare_contents(true),
-        ).map_err(|e| crate::YamlBaseError::Io(std::io::Error::new(
-            std::io::ErrorKind::Other,
+        ).map_err(|e| crate::YamlBaseError::Io(std::io::Error::other(
             format!("Failed to create file watcher: {}", e)
         )))?;
 
         // Watch the parent directory to catch file replacements
         let watch_path = self.yaml_path.parent().unwrap_or(Path::new("."));
         watcher.watch(watch_path, RecursiveMode::NonRecursive)
-            .map_err(|e| crate::YamlBaseError::Io(std::io::Error::new(
-                std::io::ErrorKind::Other,
+            .map_err(|e| crate::YamlBaseError::Io(std::io::Error::other(
                 format!("Failed to watch path: {}", e)
             )))?;
         

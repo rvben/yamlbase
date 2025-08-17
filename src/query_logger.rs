@@ -89,6 +89,7 @@ impl QueryLogger {
     }
 
     /// Log a query execution
+    #[allow(clippy::too_many_arguments)]
     pub async fn log_query(
         &self,
         query: &str,
@@ -203,8 +204,7 @@ impl QueryLogger {
 
         let log_line = if self.config.include_results {
             serde_json::to_string(entry)
-                .map_err(|e| crate::YamlBaseError::Io(std::io::Error::new(
-                    std::io::ErrorKind::Other,
+                .map_err(|e| crate::YamlBaseError::Io(std::io::Error::other(
                     format!("Failed to serialize log entry: {}", e)
                 )))?
         } else {
@@ -281,8 +281,7 @@ impl QueryLogger {
     pub async fn export_to_json(&self, path: &PathBuf) -> crate::Result<()> {
         let entries = self.entries.read().await;
         let json = serde_json::to_string_pretty(&*entries)
-            .map_err(|e| crate::YamlBaseError::Io(std::io::Error::new(
-                std::io::ErrorKind::Other,
+            .map_err(|e| crate::YamlBaseError::Io(std::io::Error::other(
                 format!("Failed to serialize queries: {}", e)
             )))?;
         
@@ -300,7 +299,7 @@ impl QueryLogger {
         let mut report = String::new();
         report.push_str("=== Query Performance Report ===\n\n");
         
-        report.push_str(&format!("📊 Overall Statistics:\n"));
+        report.push_str("📊 Overall Statistics:\n");
         report.push_str(&format!("  Total Queries: {}\n", stats.total_queries));
         report.push_str(&format!("  Successful: {} ({:.1}%)\n", 
             stats.successful_queries,
@@ -310,9 +309,9 @@ impl QueryLogger {
             stats.failed_queries,
             (stats.failed_queries as f64 / stats.total_queries as f64) * 100.0
         ));
-        report.push_str(&format!("\n"));
+        report.push('\n');
         
-        report.push_str(&format!("⏱️  Performance Metrics:\n"));
+        report.push_str("⏱️  Performance Metrics:\n");
         report.push_str(&format!("  Average Time: {:.2} ms\n", stats.avg_execution_time_ms));
         report.push_str(&format!("  Min Time: {:.2} ms\n", stats.min_execution_time_ms));
         report.push_str(&format!("  Max Time: {:.2} ms\n", stats.max_execution_time_ms));
@@ -320,9 +319,9 @@ impl QueryLogger {
             stats.slow_queries,
             (stats.slow_queries as f64 / stats.total_queries as f64) * 100.0
         ));
-        report.push_str(&format!("\n"));
+        report.push('\n');
         
-        report.push_str(&format!("📈 Throughput:\n"));
+        report.push_str("📈 Throughput:\n");
         report.push_str(&format!("  Total Rows: {}\n", stats.total_rows_returned));
         report.push_str(&format!("  Avg Rows/Query: {:.1}\n",
             stats.total_rows_returned as f64 / stats.total_queries as f64
@@ -330,7 +329,7 @@ impl QueryLogger {
         
         // Top slow queries
         if stats.slow_queries > 0 {
-            report.push_str(&format!("\n🐌 Top 5 Slowest Queries:\n"));
+            report.push_str("\n🐌 Top 5 Slowest Queries:\n");
             let mut slow_queries: Vec<_> = entries.iter()
                 .filter(|e| e.execution_time_ms >= self.config.slow_query_threshold_ms.unwrap_or(100.0))
                 .collect();
@@ -359,7 +358,7 @@ impl QueryLogger {
             let mut freq_queries: Vec<_> = query_counts.iter().collect();
             freq_queries.sort_by(|a, b| b.1.cmp(a.1));
             
-            report.push_str(&format!("\n🔥 Top 5 Most Frequent Queries:\n"));
+            report.push_str("\n🔥 Top 5 Most Frequent Queries:\n");
             for (i, (query, count)) in freq_queries.iter().take(5).enumerate() {
                 report.push_str(&format!(
                     "  {}. {} times - {}\n",
@@ -376,7 +375,7 @@ impl QueryLogger {
 
 /// Truncate query for display
 fn truncate_query(query: &str, max_len: usize) -> String {
-    let normalized = query.replace('\n', " ").replace('\t', " ");
+    let normalized = query.replace(['\n', '\t'], " ");
     if normalized.len() <= max_len {
         normalized
     } else {
