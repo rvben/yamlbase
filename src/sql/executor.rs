@@ -967,19 +967,22 @@ impl QueryExecutor {
         let mut all_tables = Vec::new();
         for (identifier, is_derived) in table_refs {
             if is_derived {
-                all_tables.push((identifier.clone(), derived_tables.get(&identifier).ok_or_else(|| {
-                    YamlBaseError::Database {
-                        message: format!("Derived table '{}' not found", identifier),
-                    }
-                })?));
+                all_tables.push((
+                    identifier.clone(),
+                    derived_tables
+                        .get(&identifier)
+                        .ok_or_else(|| YamlBaseError::Database {
+                            message: format!("Derived table '{}' not found", identifier),
+                        })?,
+                ));
             } else {
                 // Look up the actual table name (might be aliased)
                 let actual_table_name = table_aliases.get(&identifier).unwrap_or(&identifier);
-                let table = db.get_table(actual_table_name).ok_or_else(|| {
-                    YamlBaseError::Database {
-                        message: format!("Table '{}' not found", actual_table_name),
-                    }
-                })?;
+                let table =
+                    db.get_table(actual_table_name)
+                        .ok_or_else(|| YamlBaseError::Database {
+                            message: format!("Table '{}' not found", actual_table_name),
+                        })?;
                 all_tables.push((identifier, table));
             }
         }
@@ -6653,7 +6656,7 @@ impl QueryExecutor {
                         {
                             let base_val = self.evaluate_constant_expr(base_expr)?;
                             let exp_val = self.evaluate_constant_expr(exp_expr)?;
-                            
+
                             match (&base_val, &exp_val) {
                                 (Value::Integer(b), Value::Integer(e)) => {
                                     let result = (*b as f64).powf(*e as f64);
@@ -6696,7 +6699,8 @@ impl QueryExecutor {
                 // Square root function
                 if let FunctionArguments::List(args) = &func.args {
                     if args.args.len() == 1 {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0] {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0]
+                        {
                             let num_val = self.evaluate_constant_expr(num_expr)?;
                             match num_val {
                                 Value::Integer(n) => {
@@ -6745,7 +6749,8 @@ impl QueryExecutor {
                 // Natural logarithm
                 if let FunctionArguments::List(args) = &func.args {
                     if args.args.len() == 1 {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0] {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0]
+                        {
                             let num_val = self.evaluate_constant_expr(num_expr)?;
                             match num_val {
                                 Value::Integer(n) => {
@@ -6794,7 +6799,8 @@ impl QueryExecutor {
                 // Exponential function (e^x)
                 if let FunctionArguments::List(args) = &func.args {
                     if args.args.len() == 1 {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0] {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0]
+                        {
                             let num_val = self.evaluate_constant_expr(num_expr)?;
                             match num_val {
                                 Value::Integer(n) => Ok(Value::Double((n as f64).exp())),
@@ -6825,7 +6831,8 @@ impl QueryExecutor {
                 // Sine function
                 if let FunctionArguments::List(args) = &func.args {
                     if args.args.len() == 1 {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0] {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0]
+                        {
                             let num_val = self.evaluate_constant_expr(num_expr)?;
                             match num_val {
                                 Value::Integer(n) => Ok(Value::Double((n as f64).sin())),
@@ -6856,7 +6863,8 @@ impl QueryExecutor {
                 // Cosine function
                 if let FunctionArguments::List(args) = &func.args {
                     if args.args.len() == 1 {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0] {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0]
+                        {
                             let num_val = self.evaluate_constant_expr(num_expr)?;
                             match num_val {
                                 Value::Integer(n) => Ok(Value::Double((n as f64).cos())),
@@ -6887,7 +6895,8 @@ impl QueryExecutor {
                 // Tangent function
                 if let FunctionArguments::List(args) = &func.args {
                     if args.args.len() == 1 {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0] {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(num_expr)) = &args.args[0]
+                        {
                             let num_val = self.evaluate_constant_expr(num_expr)?;
                             match num_val {
                                 Value::Integer(n) => Ok(Value::Double((n as f64).tan())),
@@ -7176,11 +7185,13 @@ impl QueryExecutor {
                 }
             }
             Expr::CompoundIdentifier(parts) => {
-                let col_name = parts.last().ok_or_else(|| {
-                    YamlBaseError::Database {
+                let col_name = parts
+                    .last()
+                    .ok_or_else(|| YamlBaseError::Database {
                         message: "Invalid compound identifier - no column name found".to_string(),
-                    }
-                })?.value.clone();
+                    })?
+                    .value
+                    .clone();
                 if let Some(&idx) = column_map.get(&col_name) {
                     Ok(row.get(idx).cloned().unwrap_or(Value::Null))
                 } else {
@@ -7254,9 +7265,7 @@ impl QueryExecutor {
             Expr::Value(value) => {
                 // Convert SQL Value to our Value type
                 match value {
-                    sqlparser::ast::Value::Number(n, _) => {
-                        self.parse_numeric_value_safely(n)
-                    }
+                    sqlparser::ast::Value::Number(n, _) => self.parse_numeric_value_safely(n),
                     sqlparser::ast::Value::SingleQuotedString(s)
                     | sqlparser::ast::Value::DoubleQuotedString(s) => Ok(Value::Text(s.clone())),
                     sqlparser::ast::Value::Boolean(b) => Ok(Value::Boolean(*b)),
@@ -8050,8 +8059,19 @@ impl QueryExecutor {
     fn is_aggregate_function(&self, func_name: &str) -> bool {
         matches!(
             func_name.to_uppercase().as_str(),
-            "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" | "STDDEV" | "STDDEV_POP" | "STDDEV_SAMP" 
-            | "VARIANCE" | "VAR_POP" | "VAR_SAMP" | "GROUP_CONCAT" | "STRING_AGG"
+            "COUNT"
+                | "SUM"
+                | "AVG"
+                | "MIN"
+                | "MAX"
+                | "STDDEV"
+                | "STDDEV_POP"
+                | "STDDEV_SAMP"
+                | "VARIANCE"
+                | "VAR_POP"
+                | "VAR_SAMP"
+                | "GROUP_CONCAT"
+                | "STRING_AGG"
         )
     }
 
@@ -8243,13 +8263,18 @@ impl QueryExecutor {
                         // For MIN/MAX, try to infer the type from the argument expression
                         if let FunctionArguments::List(args) = &func.args {
                             if args.args.len() == 1 {
-                                if let FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Identifier(ident))) = &args.args[0] {
+                                if let FunctionArg::Unnamed(FunctionArgExpr::Expr(
+                                    Expr::Identifier(ident),
+                                )) = &args.args[0]
+                                {
                                     // Try to get the column type if it's a simple column reference
                                     // Try to find the column type from storage
                                     let db_arc = self.storage.database();
                                     if let Ok(database) = db_arc.try_read() {
                                         for table in database.tables.values() {
-                                            if let Some(col) = table.columns.iter().find(|c| c.name == ident.value) {
+                                            if let Some(col) =
+                                                table.columns.iter().find(|c| c.name == ident.value)
+                                            {
                                                 return col.sql_type.clone();
                                             }
                                         }
@@ -8576,25 +8601,34 @@ impl QueryExecutor {
                                                 Value::Integer(i) => values.push(i as f64),
                                                 Value::Double(d) => values.push(d),
                                                 Value::Float(f) => values.push(f as f64),
-                                                Value::Decimal(d) => values.push(d.to_f64().unwrap_or(0.0)),
+                                                Value::Decimal(d) => {
+                                                    values.push(d.to_f64().unwrap_or(0.0))
+                                                }
                                                 Value::Null => {} // Skip NULL values
-                                                _ => return Err(YamlBaseError::Database {
-                                                    message: "STDDEV requires numeric values".to_string(),
-                                                }),
+                                                _ => {
+                                                    return Err(YamlBaseError::Database {
+                                                        message: "STDDEV requires numeric values"
+                                                            .to_string(),
+                                                    });
+                                                }
                                             }
                                         }
-                                        
+
                                         let stddev = if values.len() > 1 {
-                                            let mean = values.iter().sum::<f64>() / values.len() as f64;
-                                            let variance = values.iter()
+                                            let mean =
+                                                values.iter().sum::<f64>() / values.len() as f64;
+                                            let variance = values
+                                                .iter()
                                                 .map(|v| (v - mean).powi(2))
-                                                .sum::<f64>() / (values.len() - 1) as f64; // Sample stddev
+                                                .sum::<f64>()
+                                                / (values.len() - 1) as f64; // Sample stddev
                                             variance.sqrt()
                                         } else {
                                             0.0
                                         };
-                                        
-                                        let col_name = format!("STDDEV({})", self.expr_to_string(expr));
+
+                                        let col_name =
+                                            format!("STDDEV({})", self.expr_to_string(expr));
                                         Ok((col_name, Value::Double(stddev)))
                                     }
                                     _ => Err(YamlBaseError::NotImplemented(
@@ -8625,25 +8659,35 @@ impl QueryExecutor {
                                                 Value::Integer(i) => values.push(i as f64),
                                                 Value::Double(d) => values.push(d),
                                                 Value::Float(f) => values.push(f as f64),
-                                                Value::Decimal(d) => values.push(d.to_f64().unwrap_or(0.0)),
+                                                Value::Decimal(d) => {
+                                                    values.push(d.to_f64().unwrap_or(0.0))
+                                                }
                                                 Value::Null => {} // Skip NULL values
-                                                _ => return Err(YamlBaseError::Database {
-                                                    message: "STDDEV_POP requires numeric values".to_string(),
-                                                }),
+                                                _ => {
+                                                    return Err(YamlBaseError::Database {
+                                                        message:
+                                                            "STDDEV_POP requires numeric values"
+                                                                .to_string(),
+                                                    });
+                                                }
                                             }
                                         }
-                                        
+
                                         let stddev = if !values.is_empty() {
-                                            let mean = values.iter().sum::<f64>() / values.len() as f64;
-                                            let variance = values.iter()
+                                            let mean =
+                                                values.iter().sum::<f64>() / values.len() as f64;
+                                            let variance = values
+                                                .iter()
                                                 .map(|v| (v - mean).powi(2))
-                                                .sum::<f64>() / values.len() as f64; // Population stddev
+                                                .sum::<f64>()
+                                                / values.len() as f64; // Population stddev
                                             variance.sqrt()
                                         } else {
                                             0.0
                                         };
-                                        
-                                        let col_name = format!("STDDEV_POP({})", self.expr_to_string(expr));
+
+                                        let col_name =
+                                            format!("STDDEV_POP({})", self.expr_to_string(expr));
                                         Ok((col_name, Value::Double(stddev)))
                                     }
                                     _ => Err(YamlBaseError::NotImplemented(
@@ -8674,24 +8718,30 @@ impl QueryExecutor {
                                                 Value::Integer(i) => values.push(i as f64),
                                                 Value::Double(d) => values.push(d),
                                                 Value::Float(f) => values.push(f as f64),
-                                                Value::Decimal(d) => values.push(d.to_f64().unwrap_or(0.0)),
+                                                Value::Decimal(d) => {
+                                                    values.push(d.to_f64().unwrap_or(0.0))
+                                                }
                                                 Value::Null => {} // Skip NULL values
-                                                _ => return Err(YamlBaseError::Database {
-                                                    message: "VARIANCE requires numeric values".to_string(),
-                                                }),
+                                                _ => {
+                                                    return Err(YamlBaseError::Database {
+                                                        message: "VARIANCE requires numeric values"
+                                                            .to_string(),
+                                                    });
+                                                }
                                             }
                                         }
-                                        
+
                                         let variance = if values.len() > 1 {
-                                            let mean = values.iter().sum::<f64>() / values.len() as f64;
-                                            values.iter()
-                                                .map(|v| (v - mean).powi(2))
-                                                .sum::<f64>() / (values.len() - 1) as f64 // Sample variance
+                                            let mean =
+                                                values.iter().sum::<f64>() / values.len() as f64;
+                                            values.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
+                                                / (values.len() - 1) as f64 // Sample variance
                                         } else {
                                             0.0
                                         };
-                                        
-                                        let col_name = format!("VARIANCE({})", self.expr_to_string(expr));
+
+                                        let col_name =
+                                            format!("VARIANCE({})", self.expr_to_string(expr));
                                         Ok((col_name, Value::Double(variance)))
                                     }
                                     _ => Err(YamlBaseError::NotImplemented(
@@ -8722,24 +8772,30 @@ impl QueryExecutor {
                                                 Value::Integer(i) => values.push(i as f64),
                                                 Value::Double(d) => values.push(d),
                                                 Value::Float(f) => values.push(f as f64),
-                                                Value::Decimal(d) => values.push(d.to_f64().unwrap_or(0.0)),
+                                                Value::Decimal(d) => {
+                                                    values.push(d.to_f64().unwrap_or(0.0))
+                                                }
                                                 Value::Null => {} // Skip NULL values
-                                                _ => return Err(YamlBaseError::Database {
-                                                    message: "VAR_POP requires numeric values".to_string(),
-                                                }),
+                                                _ => {
+                                                    return Err(YamlBaseError::Database {
+                                                        message: "VAR_POP requires numeric values"
+                                                            .to_string(),
+                                                    });
+                                                }
                                             }
                                         }
-                                        
+
                                         let variance = if !values.is_empty() {
-                                            let mean = values.iter().sum::<f64>() / values.len() as f64;
-                                            values.iter()
-                                                .map(|v| (v - mean).powi(2))
-                                                .sum::<f64>() / values.len() as f64 // Population variance
+                                            let mean =
+                                                values.iter().sum::<f64>() / values.len() as f64;
+                                            values.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
+                                                / values.len() as f64 // Population variance
                                         } else {
                                             0.0
                                         };
-                                        
-                                        let col_name = format!("VAR_POP({})", self.expr_to_string(expr));
+
+                                        let col_name =
+                                            format!("VAR_POP({})", self.expr_to_string(expr));
                                         Ok((col_name, Value::Double(variance)))
                                     }
                                     _ => Err(YamlBaseError::NotImplemented(
@@ -8766,7 +8822,9 @@ impl QueryExecutor {
                                         let separator = if args.args.len() > 1 {
                                             // Second argument is separator
                                             match &args.args[1] {
-                                                FunctionArg::Unnamed(FunctionArgExpr::Expr(sep_expr)) => {
+                                                FunctionArg::Unnamed(FunctionArgExpr::Expr(
+                                                    sep_expr,
+                                                )) => {
                                                     match self.evaluate_constant_expr(sep_expr) {
                                                         Ok(Value::Text(s)) => s,
                                                         _ => ",".to_string(), // Default separator
@@ -8777,7 +8835,7 @@ impl QueryExecutor {
                                         } else {
                                             ",".to_string() // Default separator
                                         };
-                                        
+
                                         let mut string_values = Vec::new();
                                         for row in rows {
                                             let value = self.get_expr_value(expr, row, table)?;
@@ -8799,9 +8857,10 @@ impl QueryExecutor {
                                                 string_values.push(str_val);
                                             }
                                         }
-                                        
+
                                         let result = string_values.join(&separator);
-                                        let col_name = format!("GROUP_CONCAT({})", self.expr_to_string(expr));
+                                        let col_name =
+                                            format!("GROUP_CONCAT({})", self.expr_to_string(expr));
                                         Ok((col_name, Value::Text(result)))
                                     }
                                     _ => Err(YamlBaseError::NotImplemented(
@@ -8810,7 +8869,8 @@ impl QueryExecutor {
                                 }
                             } else {
                                 Err(YamlBaseError::Database {
-                                    message: "GROUP_CONCAT requires at least one argument".to_string(),
+                                    message: "GROUP_CONCAT requires at least one argument"
+                                        .to_string(),
                                 })
                             }
                         } else {
@@ -9930,9 +9990,7 @@ impl QueryExecutor {
                 })
             }
             Expr::Value(sqlparser::ast::Value::SingleQuotedString(s)) => Ok(Value::Text(s.clone())),
-            Expr::Value(sqlparser::ast::Value::Number(n, _)) => {
-                self.parse_numeric_value_safely(n)
-            }
+            Expr::Value(sqlparser::ast::Value::Number(n, _)) => self.parse_numeric_value_safely(n),
             _ => {
                 // For other expressions, try constant evaluation
                 self.evaluate_constant_expr(expr)
@@ -10218,11 +10276,14 @@ impl QueryExecutor {
                                 // Try without time part
                                 match NaiveDate::parse_from_str(value, "%Y-%m-%d") {
                                     Ok(date) => {
-                                        Ok(Value::Timestamp(date.and_hms_opt(0, 0, 0).ok_or_else(|| {
-                                            YamlBaseError::Database {
-                                                message: format!("Invalid time components for date '{}'", value),
-                                            }
-                                        })?))
+                                        Ok(Value::Timestamp(date.and_hms_opt(0, 0, 0).ok_or_else(
+                                            || YamlBaseError::Database {
+                                                message: format!(
+                                                    "Invalid time components for date '{}'",
+                                                    value
+                                                ),
+                                            },
+                                        )?))
                                     }
                                     Err(_) => Err(YamlBaseError::Database {
                                         message: format!("Invalid timestamp format: {}", value),
@@ -10238,10 +10299,7 @@ impl QueryExecutor {
                 }
             }
             _ => {
-                trace!(
-                    "Unsupported expression in get_join_expr_value: {:?}",
-                    expr
-                );
+                trace!("Unsupported expression in get_join_expr_value: {:?}", expr);
                 Err(YamlBaseError::NotImplemented(
                     "Expression type not supported in JOIN conditions".to_string(),
                 ))
@@ -10284,27 +10342,39 @@ impl QueryExecutor {
             }
             (Value::Text(a), Value::Double(b)) => {
                 // Try to parse text as double
-                a.parse::<f64>().map(|a_double| a_double == *b).unwrap_or(false)
+                a.parse::<f64>()
+                    .map(|a_double| a_double == *b)
+                    .unwrap_or(false)
             }
             (Value::Double(a), Value::Text(b)) => {
                 // Try to parse text as double
-                b.parse::<f64>().map(|b_double| *a == b_double).unwrap_or(false)
+                b.parse::<f64>()
+                    .map(|b_double| *a == b_double)
+                    .unwrap_or(false)
             }
             (Value::Text(a), Value::Float(b)) => {
                 // Try to parse text as float
-                a.parse::<f32>().map(|a_float| a_float == *b).unwrap_or(false)
+                a.parse::<f32>()
+                    .map(|a_float| a_float == *b)
+                    .unwrap_or(false)
             }
             (Value::Float(a), Value::Text(b)) => {
                 // Try to parse text as float
-                b.parse::<f32>().map(|b_float| *a == b_float).unwrap_or(false)
+                b.parse::<f32>()
+                    .map(|b_float| *a == b_float)
+                    .unwrap_or(false)
             }
             (Value::Text(a), Value::Decimal(b)) => {
                 // Try to parse text as decimal
-                a.parse::<rust_decimal::Decimal>().map(|a_decimal| a_decimal == *b).unwrap_or(false)
+                a.parse::<rust_decimal::Decimal>()
+                    .map(|a_decimal| a_decimal == *b)
+                    .unwrap_or(false)
             }
             (Value::Decimal(a), Value::Text(b)) => {
                 // Try to parse text as decimal
-                b.parse::<rust_decimal::Decimal>().map(|b_decimal| *a == b_decimal).unwrap_or(false)
+                b.parse::<rust_decimal::Decimal>()
+                    .map(|b_decimal| *a == b_decimal)
+                    .unwrap_or(false)
             }
             // Different types are not equal
             _ => false,
@@ -11524,9 +11594,11 @@ impl QueryExecutor {
                                 Value::Integer(i) => Value::Integer(i),
                                 Value::Double(d) => Value::Float(d as f32),
                                 Value::Float(f) => Value::Float(f),
-                                v => return Err(YamlBaseError::Database {
-                                    message: format!("Expected numeric value, got: {:?}", v),
-                                }),
+                                v => {
+                                    return Err(YamlBaseError::Database {
+                                        message: format!("Expected numeric value, got: {:?}", v),
+                                    });
+                                }
                             }
                         }
                         sqlparser::ast::Value::SingleQuotedString(s) => Value::Text(s.clone()),
@@ -12021,7 +12093,7 @@ impl QueryExecutor {
                 return Ok(Value::Integer(i));
             }
         }
-        
+
         // Try to parse as float/double, but check for scientific notation limits
         match n.parse::<f64>() {
             Ok(f) => {
@@ -12036,14 +12108,14 @@ impl QueryExecutor {
                         message: format!("Numeric value '{}' is not a valid number", n),
                     });
                 }
-                
+
                 // Check if the value is extremely small (scientific notation like 1e-300)
                 if f != 0.0 && f.abs() < f64::MIN_POSITIVE {
                     return Err(crate::YamlBaseError::Database {
                         message: format!("Numeric value '{}' is too small to represent", n),
                     });
                 }
-                
+
                 // Check if value should be integer despite being parsed as float
                 if f.fract() == 0.0 && f >= i64::MIN as f64 && f <= i64::MAX as f64 {
                     Ok(Value::Integer(f as i64))
@@ -14169,9 +14241,7 @@ impl QueryExecutor {
                     })
                 }
             }
-            Expr::Value(sqlparser::ast::Value::Number(n, _)) => {
-                self.parse_numeric_value_safely(n)
-            }
+            Expr::Value(sqlparser::ast::Value::Number(n, _)) => self.parse_numeric_value_safely(n),
             Expr::Value(sqlparser::ast::Value::SingleQuotedString(s)) => Ok(Value::Text(s.clone())),
             _ => Err(YamlBaseError::NotImplemented(format!(
                 "Expression evaluation not implemented: {:?}",
