@@ -87,11 +87,11 @@ impl PostgresInformationSchema {
             columns: Vec::new(),
             schemata: Vec::new(),
         };
-        
+
         schema.initialize_system_schemata();
         schema
     }
-    
+
     fn initialize_system_schemata(&mut self) {
         self.schemata = vec![
             InformationSchemaSchema {
@@ -123,7 +123,7 @@ impl PostgresInformationSchema {
             },
         ];
     }
-    
+
     pub fn add_user_table(&mut self, table_name: &str, columns: &[crate::database::Column]) {
         // Add table to information_schema.tables
         self.tables.push(InformationSchemaTable {
@@ -135,12 +135,12 @@ impl PostgresInformationSchema {
             is_typed: "NO".to_string(),
             commit_action: None,
         });
-        
+
         // Add columns to information_schema.columns
         for (i, column) in columns.iter().enumerate() {
-            let (data_type, char_max_len, numeric_precision, numeric_scale, datetime_precision) = 
+            let (data_type, char_max_len, numeric_precision, numeric_scale, datetime_precision) =
                 self.get_column_type_info(&column.sql_type);
-            
+
             self.columns.push(InformationSchemaColumn {
                 table_catalog: "postgres".to_string(),
                 table_schema: "public".to_string(),
@@ -153,17 +153,45 @@ impl PostgresInformationSchema {
                 character_maximum_length: char_max_len,
                 character_octet_length: char_max_len,
                 numeric_precision,
-                numeric_precision_radix: if numeric_precision.is_some() { Some(10) } else { None },
+                numeric_precision_radix: if numeric_precision.is_some() {
+                    Some(10)
+                } else {
+                    None
+                },
                 numeric_scale,
                 datetime_precision,
                 interval_type: None,
                 interval_precision: None,
-                character_set_catalog: if char_max_len.is_some() { Some("postgres".to_string()) } else { None },
-                character_set_schema: if char_max_len.is_some() { Some("pg_catalog".to_string()) } else { None },
-                character_set_name: if char_max_len.is_some() { Some("UTF8".to_string()) } else { None },
-                collation_catalog: if char_max_len.is_some() { Some("postgres".to_string()) } else { None },
-                collation_schema: if char_max_len.is_some() { Some("pg_catalog".to_string()) } else { None },
-                collation_name: if char_max_len.is_some() { Some("default".to_string()) } else { None },
+                character_set_catalog: if char_max_len.is_some() {
+                    Some("postgres".to_string())
+                } else {
+                    None
+                },
+                character_set_schema: if char_max_len.is_some() {
+                    Some("pg_catalog".to_string())
+                } else {
+                    None
+                },
+                character_set_name: if char_max_len.is_some() {
+                    Some("UTF8".to_string())
+                } else {
+                    None
+                },
+                collation_catalog: if char_max_len.is_some() {
+                    Some("postgres".to_string())
+                } else {
+                    None
+                },
+                collation_schema: if char_max_len.is_some() {
+                    Some("pg_catalog".to_string())
+                } else {
+                    None
+                },
+                collation_name: if char_max_len.is_some() {
+                    Some("default".to_string())
+                } else {
+                    None
+                },
                 domain_catalog: None,
                 domain_schema: None,
                 domain_name: None,
@@ -189,7 +217,7 @@ impl PostgresInformationSchema {
             });
         }
     }
-    
+
     pub fn query_tables(&self, where_clause: Option<&str>) -> QueryResult {
         let columns = vec![
             "table_catalog".to_string(),
@@ -199,24 +227,32 @@ impl PostgresInformationSchema {
             "is_insertable_into".to_string(),
             "is_typed".to_string(),
         ];
-        
+
         let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
         ];
-        
+
         let mut rows = Vec::new();
         for table in &self.tables {
             // Simple filtering
             if let Some(where_clause) = where_clause {
-                if where_clause.contains("table_schema = 'public'") && table.table_schema != "public" {
+                if where_clause.contains("table_schema = 'public'")
+                    && table.table_schema != "public"
+                {
                     continue;
                 }
-                if where_clause.contains("table_type = 'BASE TABLE'") && table.table_type != "BASE TABLE" {
+                if where_clause.contains("table_type = 'BASE TABLE'")
+                    && table.table_type != "BASE TABLE"
+                {
                     continue;
                 }
             }
-            
+
             rows.push(vec![
                 Value::Text(table.table_catalog.clone()),
                 Value::Text(table.table_schema.clone()),
@@ -226,14 +262,14 @@ impl PostgresInformationSchema {
                 Value::Text(table.is_typed.clone()),
             ]);
         }
-        
+
         QueryResult {
             columns,
             column_types,
             rows,
         }
     }
-    
+
     pub fn query_columns(&self, where_clause: Option<&str>) -> QueryResult {
         let columns = vec![
             "table_catalog".to_string(),
@@ -257,20 +293,37 @@ impl PostgresInformationSchema {
             "is_generated".to_string(),
             "is_updatable".to_string(),
         ];
-        
+
         let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Integer, SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Integer, SqlType::Integer, SqlType::Integer, SqlType::Integer,
-            SqlType::Integer, SqlType::Integer, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
         ];
-        
+
         let mut rows = Vec::new();
         for column in &self.columns {
             // Simple filtering
             if let Some(where_clause) = where_clause {
-                if where_clause.contains("table_schema = 'public'") && column.table_schema != "public" {
+                if where_clause.contains("table_schema = 'public'")
+                    && column.table_schema != "public"
+                {
                     continue;
                 }
                 if let Some(table_name) = self.extract_table_name_from_where(where_clause) {
@@ -279,38 +332,72 @@ impl PostgresInformationSchema {
                     }
                 }
             }
-            
+
             rows.push(vec![
                 Value::Text(column.table_catalog.clone()),
                 Value::Text(column.table_schema.clone()),
                 Value::Text(column.table_name.clone()),
                 Value::Text(column.column_name.clone()),
                 Value::Integer(column.ordinal_position as i64),
-                column.column_default.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
+                column
+                    .column_default
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
                 Value::Text(column.is_nullable.clone()),
                 Value::Text(column.data_type.clone()),
-                column.character_maximum_length.map(|i| Value::Integer(i as i64)).unwrap_or(Value::Null),
-                column.character_octet_length.map(|i| Value::Integer(i as i64)).unwrap_or(Value::Null),
-                column.numeric_precision.map(|i| Value::Integer(i as i64)).unwrap_or(Value::Null),
-                column.numeric_precision_radix.map(|i| Value::Integer(i as i64)).unwrap_or(Value::Null),
-                column.numeric_scale.map(|i| Value::Integer(i as i64)).unwrap_or(Value::Null),
-                column.datetime_precision.map(|i| Value::Integer(i as i64)).unwrap_or(Value::Null),
-                column.udt_catalog.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
-                column.udt_schema.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
-                column.udt_name.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
+                column
+                    .character_maximum_length
+                    .map(|i| Value::Integer(i as i64))
+                    .unwrap_or(Value::Null),
+                column
+                    .character_octet_length
+                    .map(|i| Value::Integer(i as i64))
+                    .unwrap_or(Value::Null),
+                column
+                    .numeric_precision
+                    .map(|i| Value::Integer(i as i64))
+                    .unwrap_or(Value::Null),
+                column
+                    .numeric_precision_radix
+                    .map(|i| Value::Integer(i as i64))
+                    .unwrap_or(Value::Null),
+                column
+                    .numeric_scale
+                    .map(|i| Value::Integer(i as i64))
+                    .unwrap_or(Value::Null),
+                column
+                    .datetime_precision
+                    .map(|i| Value::Integer(i as i64))
+                    .unwrap_or(Value::Null),
+                column
+                    .udt_catalog
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
+                column
+                    .udt_schema
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
+                column
+                    .udt_name
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
                 Value::Text(column.is_identity.clone()),
                 Value::Text(column.is_generated.clone()),
                 Value::Text(column.is_updatable.clone()),
             ]);
         }
-        
+
         QueryResult {
             columns,
             column_types,
             rows,
         }
     }
-    
+
     pub fn query_schemata(&self, where_clause: Option<&str>) -> QueryResult {
         let columns = vec![
             "catalog_name".to_string(),
@@ -320,60 +407,107 @@ impl PostgresInformationSchema {
             "default_character_set_schema".to_string(),
             "default_character_set_name".to_string(),
         ];
-        
+
         let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
         ];
-        
+
         let mut rows = Vec::new();
         for schema in &self.schemata {
             // Simple filtering
             if let Some(where_clause) = where_clause {
-                if where_clause.contains("schema_name != 'information_schema'") && schema.schema_name == "information_schema" {
+                if where_clause.contains("schema_name != 'information_schema'")
+                    && schema.schema_name == "information_schema"
+                {
                     continue;
                 }
-                if where_clause.contains("schema_name != 'pg_catalog'") && schema.schema_name == "pg_catalog" {
+                if where_clause.contains("schema_name != 'pg_catalog'")
+                    && schema.schema_name == "pg_catalog"
+                {
                     continue;
                 }
             }
-            
+
             rows.push(vec![
                 Value::Text(schema.catalog_name.clone()),
                 Value::Text(schema.schema_name.clone()),
                 Value::Text(schema.schema_owner.clone()),
-                schema.default_character_set_catalog.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
-                schema.default_character_set_schema.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
-                schema.default_character_set_name.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
+                schema
+                    .default_character_set_catalog
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
+                schema
+                    .default_character_set_schema
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
+                schema
+                    .default_character_set_name
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
             ]);
         }
-        
+
         QueryResult {
             columns,
             column_types,
             rows,
         }
     }
-    
-    fn get_column_type_info(&self, sql_type: &SqlType) -> (String, Option<i32>, Option<i32>, Option<i32>, Option<i32>) {
+
+    fn get_column_type_info(
+        &self,
+        sql_type: &SqlType,
+    ) -> (String, Option<i32>, Option<i32>, Option<i32>, Option<i32>) {
         match sql_type {
             SqlType::Boolean => ("boolean".to_string(), None, None, None, None),
             SqlType::Integer => ("integer".to_string(), None, Some(32), Some(0), None),
             SqlType::BigInt => ("bigint".to_string(), None, Some(64), Some(0), None),
             SqlType::Float => ("real".to_string(), None, Some(24), None, None),
             SqlType::Double => ("double precision".to_string(), None, Some(53), None, None),
-            SqlType::Decimal(precision, scale) => ("numeric".to_string(), None, Some(*precision as i32), Some(*scale as i32), None),
+            SqlType::Decimal(precision, scale) => (
+                "numeric".to_string(),
+                None,
+                Some(*precision as i32),
+                Some(*scale as i32),
+                None,
+            ),
             SqlType::Char(len) => ("character".to_string(), Some(*len as i32), None, None, None),
-            SqlType::Varchar(len) => ("character varying".to_string(), Some(*len as i32), None, None, None),
+            SqlType::Varchar(len) => (
+                "character varying".to_string(),
+                Some(*len as i32),
+                None,
+                None,
+                None,
+            ),
             SqlType::Text => ("text".to_string(), None, None, None, None),
             SqlType::Date => ("date".to_string(), None, None, None, Some(0)),
-            SqlType::Time => ("time without time zone".to_string(), None, None, None, Some(6)),
-            SqlType::Timestamp => ("timestamp without time zone".to_string(), None, None, None, Some(6)),
+            SqlType::Time => (
+                "time without time zone".to_string(),
+                None,
+                None,
+                None,
+                Some(6),
+            ),
+            SqlType::Timestamp => (
+                "timestamp without time zone".to_string(),
+                None,
+                None,
+                None,
+                Some(6),
+            ),
             SqlType::Uuid => ("uuid".to_string(), None, None, None, None),
             SqlType::Json => ("json".to_string(), None, None, None, None),
         }
     }
-    
+
     fn sql_type_to_udt_name(&self, sql_type: &SqlType) -> String {
         match sql_type {
             SqlType::Boolean => "bool".to_string(),
@@ -392,7 +526,7 @@ impl PostgresInformationSchema {
             SqlType::Json => "json".to_string(),
         }
     }
-    
+
     fn extract_table_name_from_where(&self, where_clause: &str) -> Option<String> {
         // Simple extraction of table_name = 'value'
         if let Some(start) = where_clause.find("table_name = '") {

@@ -8,11 +8,11 @@ use tracing::{debug, info};
 use crate::YamlBaseError;
 use crate::config::Config;
 use crate::database::{Storage, Value};
-use crate::protocol::postgres_extended::ExtendedProtocol;
 use crate::protocol::postgres_catalog::PostgresCatalog;
-use crate::protocol::postgres_information_schema::PostgresInformationSchema;
 use crate::protocol::postgres_copy::PostgresCopyProtocol;
+use crate::protocol::postgres_extended::ExtendedProtocol;
 use crate::protocol::postgres_functions::PostgresFunctionProtocol;
+use crate::protocol::postgres_information_schema::PostgresInformationSchema;
 use crate::sql::{QueryExecutor, parse_sql};
 use crate::yaml::schema::SqlType;
 
@@ -36,24 +36,24 @@ struct ConnectionState {
 impl PostgresProtocol {
     pub async fn new(config: Arc<Config>, storage: Arc<Storage>) -> crate::Result<Self> {
         let executor = QueryExecutor::new(storage.clone()).await?;
-        
+
         // Initialize catalog and information schema with user tables
         let mut catalog = PostgresCatalog::new();
         let mut information_schema = PostgresInformationSchema::new();
-        
+
         // Add user tables to catalog and information schema
         let db_arc = storage.database();
         let db = db_arc.read().await;
-        
+
         let mut table_oid = 16384; // Start user table OIDs at 16384 (above system range)
         for (table_name, table) in &db.tables {
             catalog.add_user_table(table_name, table_oid, &table.columns);
             information_schema.add_user_table(table_name, &table.columns);
             table_oid += 1;
         }
-        
+
         drop(db);
-        
+
         Ok(Self {
             config,
             executor,
@@ -67,20 +67,20 @@ impl PostgresProtocol {
     /// Map SqlType to PostgreSQL type OID
     fn sql_type_to_oid(sql_type: &SqlType) -> u32 {
         match sql_type {
-            SqlType::Integer => 23,          // INT4
-            SqlType::BigInt => 20,            // INT8
-            SqlType::Char(_) => 1042,         // BPCHAR
-            SqlType::Varchar(_) => 1043,      // VARCHAR
-            SqlType::Text => 25,              // TEXT
-            SqlType::Timestamp => 1114,       // TIMESTAMP
-            SqlType::Date => 1082,            // DATE
-            SqlType::Time => 1083,            // TIME
-            SqlType::Boolean => 16,           // BOOL
-            SqlType::Decimal(_, _) => 1700,   // NUMERIC
-            SqlType::Float => 700,            // FLOAT4
-            SqlType::Double => 701,           // FLOAT8
-            SqlType::Uuid => 2950,            // UUID
-            SqlType::Json => 114,             // JSON
+            SqlType::Integer => 23,         // INT4
+            SqlType::BigInt => 20,          // INT8
+            SqlType::Char(_) => 1042,       // BPCHAR
+            SqlType::Varchar(_) => 1043,    // VARCHAR
+            SqlType::Text => 25,            // TEXT
+            SqlType::Timestamp => 1114,     // TIMESTAMP
+            SqlType::Date => 1082,          // DATE
+            SqlType::Time => 1083,          // TIME
+            SqlType::Boolean => 16,         // BOOL
+            SqlType::Decimal(_, _) => 1700, // NUMERIC
+            SqlType::Float => 700,          // FLOAT4
+            SqlType::Double => 701,         // FLOAT8
+            SqlType::Uuid => 2950,          // UUID
+            SqlType::Json => 114,           // JSON
         }
     }
 
@@ -184,8 +184,11 @@ impl PostgresProtocol {
                 }
                 b'F' => {
                     // Function call
-                    PostgresFunctionProtocol::handle_function_call(&mut stream, &buffer[5..length + 1])
-                        .await?;
+                    PostgresFunctionProtocol::handle_function_call(
+                        &mut stream,
+                        &buffer[5..length + 1],
+                    )
+                    .await?;
                 }
                 b'X' => {
                     // Terminate
@@ -361,8 +364,12 @@ impl PostgresProtocol {
             .await?;
         self.send_parameter_status(stream, "is_superuser", "off")
             .await?;
-        self.send_parameter_status(stream, "session_authorization", &state.username.clone().unwrap_or_default())
-            .await?;
+        self.send_parameter_status(
+            stream,
+            "session_authorization",
+            &state.username.clone().unwrap_or_default(),
+        )
+        .await?;
 
         // Ready for query
         self.send_ready_for_query(stream).await?;
@@ -411,7 +418,12 @@ impl PostgresProtocol {
                         Ok(statements) if !statements.is_empty() => {
                             match self.executor.execute(&statements[0]).await {
                                 Ok(result) => {
-                                    PostgresCopyProtocol::handle_copy_to_stdout(stream, &result, copy_cmd.format).await?;
+                                    PostgresCopyProtocol::handle_copy_to_stdout(
+                                        stream,
+                                        &result,
+                                        copy_cmd.format,
+                                    )
+                                    .await?;
                                     self.send_ready_for_query(stream).await?;
                                     return Ok(());
                                 }
@@ -421,10 +433,16 @@ impl PostgresProtocol {
                             }
                         }
                         Ok(_) => {
-                            self.send_error(stream, "42601", "Invalid COPY statement").await?;
+                            self.send_error(stream, "42601", "Invalid COPY statement")
+                                .await?;
                         }
                         Err(e) => {
-                            self.send_error(stream, "42601", &format!("Syntax error in COPY: {}", e)).await?;
+                            self.send_error(
+                                stream,
+                                "42601",
+                                &format!("Syntax error in COPY: {}", e),
+                            )
+                            .await?;
                         }
                     }
                 }
@@ -605,53 +623,58 @@ impl PostgresProtocol {
             .to_string())
     }
 
-    async fn handle_catalog_query(&self, query: &str) -> crate::Result<Option<crate::sql::executor::QueryResult>> {
+    async fn handle_catalog_query(
+        &self,
+        query: &str,
+    ) -> crate::Result<Option<crate::sql::executor::QueryResult>> {
         let query_upper = query.trim().to_uppercase();
-        
+
         // Handle pg_catalog queries
         if query_upper.contains("PG_TYPE") {
             return Ok(Some(self.catalog.query_pg_type(Some(query))));
         }
-        
+
         if query_upper.contains("PG_CLASS") {
             return Ok(Some(self.catalog.query_pg_class(Some(query))));
         }
-        
+
         if query_upper.contains("PG_ATTRIBUTE") {
             return Ok(Some(self.catalog.query_pg_attribute(Some(query))));
         }
-        
+
         if query_upper.contains("PG_NAMESPACE") {
             return Ok(Some(self.catalog.query_pg_namespace()));
         }
-        
+
         if query_upper.contains("PG_DATABASE") {
             return Ok(Some(self.catalog.query_pg_database()));
         }
-        
+
         // Handle information_schema queries
         if query_upper.contains("INFORMATION_SCHEMA.TABLES") {
             return Ok(Some(self.information_schema.query_tables(Some(query))));
         }
-        
+
         if query_upper.contains("INFORMATION_SCHEMA.COLUMNS") {
             return Ok(Some(self.information_schema.query_columns(Some(query))));
         }
-        
+
         if query_upper.contains("INFORMATION_SCHEMA.SCHEMATA") {
             return Ok(Some(self.information_schema.query_schemata(Some(query))));
         }
-        
+
         // Handle common introspection queries
         if query_upper.contains("SELECT VERSION()") {
             let result = crate::sql::executor::QueryResult {
                 columns: vec!["version".to_string()],
                 column_types: vec![SqlType::Text],
-                rows: vec![vec![Value::Text("PostgreSQL 14.0 (YamlBase Mock Server)".to_string())]],
+                rows: vec![vec![Value::Text(
+                    "PostgreSQL 14.0 (YamlBase Mock Server)".to_string(),
+                )]],
             };
             return Ok(Some(result));
         }
-        
+
         if query_upper.contains("SELECT CURRENT_DATABASE()") {
             let result = crate::sql::executor::QueryResult {
                 columns: vec!["current_database".to_string()],
@@ -660,7 +683,7 @@ impl PostgresProtocol {
             };
             return Ok(Some(result));
         }
-        
+
         if query_upper.contains("SELECT CURRENT_SCHEMA()") {
             let result = crate::sql::executor::QueryResult {
                 columns: vec!["current_schema".to_string()],
@@ -669,18 +692,23 @@ impl PostgresProtocol {
             };
             return Ok(Some(result));
         }
-        
+
         if query_upper.contains("SHOW ") {
             return self.handle_show_command(query).await;
         }
-        
+
         Ok(None)
     }
-    
-    async fn handle_show_command(&self, query: &str) -> crate::Result<Option<crate::sql::executor::QueryResult>> {
+
+    async fn handle_show_command(
+        &self,
+        query: &str,
+    ) -> crate::Result<Option<crate::sql::executor::QueryResult>> {
         let query_upper = query.trim().to_uppercase();
-        
-        if query_upper.contains("SHOW SERVER_VERSION") || query_upper.contains("SHOW server_version") {
+
+        if query_upper.contains("SHOW SERVER_VERSION")
+            || query_upper.contains("SHOW server_version")
+        {
             let result = crate::sql::executor::QueryResult {
                 columns: vec!["server_version".to_string()],
                 column_types: vec![SqlType::Text],
@@ -688,8 +716,10 @@ impl PostgresProtocol {
             };
             return Ok(Some(result));
         }
-        
-        if query_upper.contains("SHOW CLIENT_ENCODING") || query_upper.contains("SHOW client_encoding") {
+
+        if query_upper.contains("SHOW CLIENT_ENCODING")
+            || query_upper.contains("SHOW client_encoding")
+        {
             let result = crate::sql::executor::QueryResult {
                 columns: vec!["client_encoding".to_string()],
                 column_types: vec![SqlType::Text],
@@ -697,7 +727,7 @@ impl PostgresProtocol {
             };
             return Ok(Some(result));
         }
-        
+
         if query_upper.contains("SHOW TIMEZONE") || query_upper.contains("SHOW timezone") {
             let result = crate::sql::executor::QueryResult {
                 columns: vec!["TimeZone".to_string()],
@@ -706,21 +736,41 @@ impl PostgresProtocol {
             };
             return Ok(Some(result));
         }
-        
+
         if query_upper.contains("SHOW ALL") {
             let result = crate::sql::executor::QueryResult {
-                columns: vec!["name".to_string(), "setting".to_string(), "description".to_string()],
+                columns: vec![
+                    "name".to_string(),
+                    "setting".to_string(),
+                    "description".to_string(),
+                ],
                 column_types: vec![SqlType::Text, SqlType::Text, SqlType::Text],
                 rows: vec![
-                    vec![Value::Text("server_version".to_string()), Value::Text("14.0".to_string()), Value::Text("PostgreSQL version".to_string())],
-                    vec![Value::Text("client_encoding".to_string()), Value::Text("UTF8".to_string()), Value::Text("Client character encoding".to_string())],
-                    vec![Value::Text("TimeZone".to_string()), Value::Text("UTC".to_string()), Value::Text("Time zone".to_string())],
-                    vec![Value::Text("DateStyle".to_string()), Value::Text("ISO, MDY".to_string()), Value::Text("Date display style".to_string())],
+                    vec![
+                        Value::Text("server_version".to_string()),
+                        Value::Text("14.0".to_string()),
+                        Value::Text("PostgreSQL version".to_string()),
+                    ],
+                    vec![
+                        Value::Text("client_encoding".to_string()),
+                        Value::Text("UTF8".to_string()),
+                        Value::Text("Client character encoding".to_string()),
+                    ],
+                    vec![
+                        Value::Text("TimeZone".to_string()),
+                        Value::Text("UTC".to_string()),
+                        Value::Text("Time zone".to_string()),
+                    ],
+                    vec![
+                        Value::Text("DateStyle".to_string()),
+                        Value::Text("ISO, MDY".to_string()),
+                        Value::Text("Date display style".to_string()),
+                    ],
                 ],
             };
             return Ok(Some(result));
         }
-        
+
         Ok(None)
     }
 }

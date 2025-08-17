@@ -148,14 +148,14 @@ impl PostgresCatalog {
             pg_namespace: Vec::new(),
             pg_database: Vec::new(),
         };
-        
+
         catalog.initialize_system_types();
         catalog.initialize_system_namespaces();
         catalog.initialize_system_databases();
-        
+
         catalog
     }
-    
+
     fn initialize_system_types(&mut self) {
         // Common PostgreSQL types with their OIDs
         let types = vec![
@@ -182,13 +182,13 @@ impl PostgresCatalog {
             (2950, "uuid", 'b', 'U', false, 16),
             (3802, "jsonb", 'b', 'U', false, -1),
         ];
-        
+
         for (oid, name, typtype, typcategory, typbyval, typlen) in types {
             self.pg_type.push(PgType {
                 oid,
                 typname: name.to_string(),
                 typnamespace: 11, // pg_catalog namespace
-                typowner: 10, // postgres user
+                typowner: 10,     // postgres user
                 typlen,
                 typbyval,
                 typtype,
@@ -206,7 +206,17 @@ impl PostgresCatalog {
                 typmodin: "-".to_string(),
                 typmodout: "-".to_string(),
                 typanalyze: "-".to_string(),
-                typalign: if typlen == -1 { 'i' } else if typlen <= 1 { 'c' } else if typlen <= 2 { 's' } else if typlen <= 4 { 'i' } else { 'd' },
+                typalign: if typlen == -1 {
+                    'i'
+                } else if typlen <= 1 {
+                    'c'
+                } else if typlen <= 2 {
+                    's'
+                } else if typlen <= 4 {
+                    'i'
+                } else {
+                    'd'
+                },
                 typstorage: if typlen == -1 { 'x' } else { 'p' },
                 typnotnull: false,
                 typbasetype: 0,
@@ -219,7 +229,7 @@ impl PostgresCatalog {
             });
         }
     }
-    
+
     fn initialize_system_namespaces(&mut self) {
         self.pg_namespace = vec![
             PgNamespace {
@@ -242,7 +252,7 @@ impl PostgresCatalog {
             },
         ];
     }
-    
+
     fn initialize_system_databases(&mut self) {
         self.pg_database.push(PgDatabase {
             oid: 1,
@@ -261,8 +271,13 @@ impl PostgresCatalog {
             datacl: None,
         });
     }
-    
-    pub fn add_user_table(&mut self, table_name: &str, table_oid: u32, columns: &[crate::database::Column]) {
+
+    pub fn add_user_table(
+        &mut self,
+        table_name: &str,
+        table_oid: u32,
+        columns: &[crate::database::Column],
+    ) {
         // Add the table to pg_class
         self.pg_class.push(PgClass {
             oid: table_oid,
@@ -299,11 +314,11 @@ impl PostgresCatalog {
             reloptions: None,
             relpartbound: None,
         });
-        
+
         // Add columns to pg_attribute
         for (i, column) in columns.iter().enumerate() {
             let type_oid = self.sql_type_to_oid(&column.sql_type);
-            
+
             self.pg_attribute.push(PgAttribute {
                 attrelid: table_oid,
                 attname: column.name.clone(),
@@ -315,7 +330,11 @@ impl PostgresCatalog {
                 attcacheoff: -1,
                 atttypmod: -1,
                 attbyval: self.is_type_byval(type_oid),
-                attstorage: if self.is_type_varlena(type_oid) { 'x' } else { 'p' },
+                attstorage: if self.is_type_varlena(type_oid) {
+                    'x'
+                } else {
+                    'p'
+                },
                 attalign: self.get_type_align(type_oid),
                 attnotnull: column.primary_key,
                 atthasdef: false,
@@ -325,7 +344,14 @@ impl PostgresCatalog {
                 attisdropped: false,
                 attislocal: true,
                 attinhcount: 0,
-                attcollation: if matches!(column.sql_type, SqlType::Text | SqlType::Varchar(_) | SqlType::Char(_)) { 100 } else { 0 },
+                attcollation: if matches!(
+                    column.sql_type,
+                    SqlType::Text | SqlType::Varchar(_) | SqlType::Char(_)
+                ) {
+                    100
+                } else {
+                    0
+                },
                 attacl: None,
                 attoptions: None,
                 attfdwoptions: None,
@@ -333,44 +359,91 @@ impl PostgresCatalog {
             });
         }
     }
-    
+
     pub fn query_pg_type(&self, where_clause: Option<&str>) -> QueryResult {
         let columns = vec![
-            "oid".to_string(), "typname".to_string(), "typnamespace".to_string(),
-            "typowner".to_string(), "typlen".to_string(), "typbyval".to_string(),
-            "typtype".to_string(), "typcategory".to_string(), "typispreferred".to_string(),
-            "typisdefined".to_string(), "typdelim".to_string(), "typrelid".to_string(),
-            "typelem".to_string(), "typarray".to_string(), "typinput".to_string(),
-            "typoutput".to_string(), "typreceive".to_string(), "typsend".to_string(),
-            "typmodin".to_string(), "typmodout".to_string(), "typanalyze".to_string(),
-            "typalign".to_string(), "typstorage".to_string(), "typnotnull".to_string(),
-            "typbasetype".to_string(), "typtypmod".to_string(), "typndims".to_string(),
+            "oid".to_string(),
+            "typname".to_string(),
+            "typnamespace".to_string(),
+            "typowner".to_string(),
+            "typlen".to_string(),
+            "typbyval".to_string(),
+            "typtype".to_string(),
+            "typcategory".to_string(),
+            "typispreferred".to_string(),
+            "typisdefined".to_string(),
+            "typdelim".to_string(),
+            "typrelid".to_string(),
+            "typelem".to_string(),
+            "typarray".to_string(),
+            "typinput".to_string(),
+            "typoutput".to_string(),
+            "typreceive".to_string(),
+            "typsend".to_string(),
+            "typmodin".to_string(),
+            "typmodout".to_string(),
+            "typanalyze".to_string(),
+            "typalign".to_string(),
+            "typstorage".to_string(),
+            "typnotnull".to_string(),
+            "typbasetype".to_string(),
+            "typtypmod".to_string(),
+            "typndims".to_string(),
             "typcollation".to_string(),
         ];
-        
+
         let column_types = vec![
-            SqlType::Integer, SqlType::Text, SqlType::Integer,
-            SqlType::Integer, SqlType::Integer, SqlType::Boolean,
-            SqlType::Char(1), SqlType::Char(1), SqlType::Boolean,
-            SqlType::Boolean, SqlType::Char(1), SqlType::Integer,
-            SqlType::Integer, SqlType::Integer, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Char(1), SqlType::Char(1), SqlType::Boolean,
-            SqlType::Integer, SqlType::Integer, SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Boolean,
+            SqlType::Char(1),
+            SqlType::Char(1),
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Char(1),
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Char(1),
+            SqlType::Char(1),
+            SqlType::Boolean,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
             SqlType::Integer,
         ];
-        
+
         let mut rows = Vec::new();
         for pg_type in &self.pg_type {
             // Simple filtering - in a real implementation, you'd parse the WHERE clause
             if where_clause.is_some() {
                 // For now, just include common types that clients query for
-                if !["bool", "int4", "int8", "text", "varchar", "timestamp", "numeric", "oid"].contains(&pg_type.typname.as_str()) {
+                if ![
+                    "bool",
+                    "int4",
+                    "int8",
+                    "text",
+                    "varchar",
+                    "timestamp",
+                    "numeric",
+                    "oid",
+                ]
+                .contains(&pg_type.typname.as_str())
+                {
                     continue;
                 }
             }
-            
+
             rows.push(vec![
                 Value::Integer(pg_type.oid as i64),
                 Value::Text(pg_type.typname.clone()),
@@ -402,39 +475,73 @@ impl PostgresCatalog {
                 Value::Integer(pg_type.typcollation as i64),
             ]);
         }
-        
+
         QueryResult {
             columns,
             column_types,
             rows,
         }
     }
-    
+
     pub fn query_pg_class(&self, where_clause: Option<&str>) -> QueryResult {
         let columns = vec![
-            "oid".to_string(), "relname".to_string(), "relnamespace".to_string(),
-            "reltype".to_string(), "relowner".to_string(), "relam".to_string(),
-            "relfilenode".to_string(), "reltablespace".to_string(), "relpages".to_string(),
-            "reltuples".to_string(), "relallvisible".to_string(), "reltoastrelid".to_string(),
-            "relhasindex".to_string(), "relisshared".to_string(), "relpersistence".to_string(),
-            "relkind".to_string(), "relnatts".to_string(), "relchecks".to_string(),
-            "relhasrules".to_string(), "relhastriggers".to_string(), "relhassubclass".to_string(),
-            "relrowsecurity".to_string(), "relforcerowsecurity".to_string(), "relispopulated".to_string(),
-            "relreplident".to_string(), "relispartition".to_string(),
+            "oid".to_string(),
+            "relname".to_string(),
+            "relnamespace".to_string(),
+            "reltype".to_string(),
+            "relowner".to_string(),
+            "relam".to_string(),
+            "relfilenode".to_string(),
+            "reltablespace".to_string(),
+            "relpages".to_string(),
+            "reltuples".to_string(),
+            "relallvisible".to_string(),
+            "reltoastrelid".to_string(),
+            "relhasindex".to_string(),
+            "relisshared".to_string(),
+            "relpersistence".to_string(),
+            "relkind".to_string(),
+            "relnatts".to_string(),
+            "relchecks".to_string(),
+            "relhasrules".to_string(),
+            "relhastriggers".to_string(),
+            "relhassubclass".to_string(),
+            "relrowsecurity".to_string(),
+            "relforcerowsecurity".to_string(),
+            "relispopulated".to_string(),
+            "relreplident".to_string(),
+            "relispartition".to_string(),
         ];
-        
+
         let column_types = vec![
-            SqlType::Integer, SqlType::Text, SqlType::Integer,
-            SqlType::Integer, SqlType::Integer, SqlType::Integer,
-            SqlType::Integer, SqlType::Integer, SqlType::Integer,
-            SqlType::Float, SqlType::Integer, SqlType::Integer,
-            SqlType::Boolean, SqlType::Boolean, SqlType::Char(1),
-            SqlType::Char(1), SqlType::Integer, SqlType::Integer,
-            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean,
-            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean,
-            SqlType::Char(1), SqlType::Boolean,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Float,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Char(1),
+            SqlType::Char(1),
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Char(1),
+            SqlType::Boolean,
         ];
-        
+
         let mut rows = Vec::new();
         for pg_class in &self.pg_class {
             // Simple filtering
@@ -443,7 +550,7 @@ impl PostgresCatalog {
                     continue;
                 }
             }
-            
+
             rows.push(vec![
                 Value::Integer(pg_class.oid as i64),
                 Value::Text(pg_class.relname.clone()),
@@ -473,33 +580,57 @@ impl PostgresCatalog {
                 Value::Boolean(pg_class.relispartition),
             ]);
         }
-        
+
         QueryResult {
             columns,
             column_types,
             rows,
         }
     }
-    
+
     pub fn query_pg_attribute(&self, where_clause: Option<&str>) -> QueryResult {
         let columns = vec![
-            "attrelid".to_string(), "attname".to_string(), "atttypid".to_string(),
-            "attstattarget".to_string(), "attlen".to_string(), "attnum".to_string(),
-            "attndims".to_string(), "attcacheoff".to_string(), "atttypmod".to_string(),
-            "attbyval".to_string(), "attstorage".to_string(), "attalign".to_string(),
-            "attnotnull".to_string(), "atthasdef".to_string(), "attisdropped".to_string(),
-            "attislocal".to_string(), "attinhcount".to_string(), "attcollation".to_string(),
+            "attrelid".to_string(),
+            "attname".to_string(),
+            "atttypid".to_string(),
+            "attstattarget".to_string(),
+            "attlen".to_string(),
+            "attnum".to_string(),
+            "attndims".to_string(),
+            "attcacheoff".to_string(),
+            "atttypmod".to_string(),
+            "attbyval".to_string(),
+            "attstorage".to_string(),
+            "attalign".to_string(),
+            "attnotnull".to_string(),
+            "atthasdef".to_string(),
+            "attisdropped".to_string(),
+            "attislocal".to_string(),
+            "attinhcount".to_string(),
+            "attcollation".to_string(),
         ];
-        
+
         let column_types = vec![
-            SqlType::Integer, SqlType::Text, SqlType::Integer,
-            SqlType::Integer, SqlType::Integer, SqlType::Integer,
-            SqlType::Integer, SqlType::Integer, SqlType::Integer,
-            SqlType::Boolean, SqlType::Char(1), SqlType::Char(1),
-            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean,
-            SqlType::Boolean, SqlType::Integer, SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Boolean,
+            SqlType::Char(1),
+            SqlType::Char(1),
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Integer,
+            SqlType::Integer,
         ];
-        
+
         let mut rows = Vec::new();
         for pg_attr in &self.pg_attribute {
             // Simple filtering - ignore system columns
@@ -511,7 +642,7 @@ impl PostgresCatalog {
                     continue;
                 }
             }
-            
+
             rows.push(vec![
                 Value::Integer(pg_attr.attrelid as i64),
                 Value::Text(pg_attr.attname.clone()),
@@ -533,67 +664,91 @@ impl PostgresCatalog {
                 Value::Integer(pg_attr.attcollation as i64),
             ]);
         }
-        
+
         QueryResult {
             columns,
             column_types,
             rows,
         }
     }
-    
+
     pub fn query_pg_namespace(&self) -> QueryResult {
-        let columns = vec!["oid".to_string(), "nspname".to_string(), "nspowner".to_string()];
+        let columns = vec![
+            "oid".to_string(),
+            "nspname".to_string(),
+            "nspowner".to_string(),
+        ];
         let column_types = vec![SqlType::Integer, SqlType::Text, SqlType::Integer];
-        
-        let rows = self.pg_namespace.iter().map(|ns| {
-            vec![
-                Value::Integer(ns.oid as i64),
-                Value::Text(ns.nspname.clone()),
-                Value::Integer(ns.nspowner as i64),
-            ]
-        }).collect();
-        
+
+        let rows = self
+            .pg_namespace
+            .iter()
+            .map(|ns| {
+                vec![
+                    Value::Integer(ns.oid as i64),
+                    Value::Text(ns.nspname.clone()),
+                    Value::Integer(ns.nspowner as i64),
+                ]
+            })
+            .collect();
+
         QueryResult {
             columns,
             column_types,
             rows,
         }
     }
-    
+
     pub fn query_pg_database(&self) -> QueryResult {
         let columns = vec![
-            "oid".to_string(), "datname".to_string(), "datdba".to_string(),
-            "encoding".to_string(), "datcollate".to_string(), "datctype".to_string(),
-            "datistemplate".to_string(), "datallowconn".to_string(), "datconnlimit".to_string(),
+            "oid".to_string(),
+            "datname".to_string(),
+            "datdba".to_string(),
+            "encoding".to_string(),
+            "datcollate".to_string(),
+            "datctype".to_string(),
+            "datistemplate".to_string(),
+            "datallowconn".to_string(),
+            "datconnlimit".to_string(),
         ];
-        
+
         let column_types = vec![
-            SqlType::Integer, SqlType::Text, SqlType::Integer,
-            SqlType::Integer, SqlType::Text, SqlType::Text,
-            SqlType::Boolean, SqlType::Boolean, SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Integer,
         ];
-        
-        let rows = self.pg_database.iter().map(|db| {
-            vec![
-                Value::Integer(db.oid as i64),
-                Value::Text(db.datname.clone()),
-                Value::Integer(db.datdba as i64),
-                Value::Integer(db.encoding as i64),
-                Value::Text(db.datcollate.clone()),
-                Value::Text(db.datctype.clone()),
-                Value::Boolean(db.datistemplate),
-                Value::Boolean(db.datallowconn),
-                Value::Integer(db.datconnlimit as i64),
-            ]
-        }).collect();
-        
+
+        let rows = self
+            .pg_database
+            .iter()
+            .map(|db| {
+                vec![
+                    Value::Integer(db.oid as i64),
+                    Value::Text(db.datname.clone()),
+                    Value::Integer(db.datdba as i64),
+                    Value::Integer(db.encoding as i64),
+                    Value::Text(db.datcollate.clone()),
+                    Value::Text(db.datctype.clone()),
+                    Value::Boolean(db.datistemplate),
+                    Value::Boolean(db.datallowconn),
+                    Value::Integer(db.datconnlimit as i64),
+                ]
+            })
+            .collect();
+
         QueryResult {
             columns,
             column_types,
             rows,
         }
     }
-    
+
     fn sql_type_to_oid(&self, sql_type: &SqlType) -> u32 {
         match sql_type {
             SqlType::Boolean => 16,
@@ -612,42 +767,42 @@ impl PostgresCatalog {
             SqlType::Json => 3802,
         }
     }
-    
+
     fn get_type_len(&self, oid: u32) -> i16 {
         match oid {
-            16 => 1,  // bool
-            20 => 8,  // int8
-            21 => 2,  // int2
-            23 => 4,  // int4
-            26 => 4,  // oid
-            700 => 4, // float4
-            701 => 8, // float8
-            1082 => 4, // date
-            1083 => 8, // time
-            1114 => 8, // timestamp
+            16 => 1,    // bool
+            20 => 8,    // int8
+            21 => 2,    // int2
+            23 => 4,    // int4
+            26 => 4,    // oid
+            700 => 4,   // float4
+            701 => 8,   // float8
+            1082 => 4,  // date
+            1083 => 8,  // time
+            1114 => 8,  // timestamp
             2950 => 16, // uuid
-            _ => -1,  // variable length
+            _ => -1,    // variable length
         }
     }
-    
+
     fn is_type_byval(&self, oid: u32) -> bool {
         matches!(oid, 16 | 20 | 21 | 23 | 26 | 700 | 701 | 1082 | 1083 | 1114)
     }
-    
+
     fn is_type_varlena(&self, oid: u32) -> bool {
         match oid {
             25 | 114 | 1042 | 1043 | 3802 => true, // text, json, bpchar, varchar, jsonb
             _ => false,
         }
     }
-    
+
     fn get_type_align(&self, oid: u32) -> char {
         match oid {
-            16 => 'c', // bool - char alignment
-            20 | 701 | 1114 => 'd', // int8, float8, timestamp - double alignment
-            21 => 's', // int2 - short alignment
+            16 => 'c',                          // bool - char alignment
+            20 | 701 | 1114 => 'd',             // int8, float8, timestamp - double alignment
+            21 => 's',                          // int2 - short alignment
             23 | 26 | 700 | 1082 | 1083 => 'i', // int4, oid, float4, date, time - int alignment
-            _ => 'i', // default to int alignment
+            _ => 'i',                           // default to int alignment
         }
     }
 }
