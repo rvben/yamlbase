@@ -2,7 +2,7 @@ use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watche
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{RwLock, mpsc};
 use tracing::{debug, error, info};
 
 use crate::database::Database;
@@ -36,11 +36,14 @@ impl HotReloadManager {
 
     /// Start watching for file changes
     pub async fn start_watching(&mut self) -> crate::Result<()> {
-        info!("Starting hot reload watcher for: {}", self.yaml_path.display());
+        info!(
+            "Starting hot reload watcher for: {}",
+            self.yaml_path.display()
+        );
 
         let (tx, mut rx) = mpsc::channel(100);
         let (shutdown_tx, mut shutdown_rx) = mpsc::channel(1);
-        
+
         self.shutdown_tx = Some(shutdown_tx);
 
         // Clone for the async task
@@ -54,10 +57,7 @@ impl HotReloadManager {
                 match res {
                     Ok(event) => {
                         // Only react to modify and create events
-                        if matches!(
-                            event.kind,
-                            EventKind::Modify(_) | EventKind::Create(_)
-                        ) {
+                        if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
                             let _ = tx.blocking_send(event);
                         }
                     }
@@ -67,23 +67,31 @@ impl HotReloadManager {
             Config::default()
                 .with_poll_interval(Duration::from_secs(1))
                 .with_compare_contents(true),
-        ).map_err(|e| crate::YamlBaseError::Io(std::io::Error::other(
-            format!("Failed to create file watcher: {}", e)
-        )))?;
+        )
+        .map_err(|e| {
+            crate::YamlBaseError::Io(std::io::Error::other(format!(
+                "Failed to create file watcher: {}",
+                e
+            )))
+        })?;
 
         // Watch the parent directory to catch file replacements
         let watch_path = self.yaml_path.parent().unwrap_or(Path::new("."));
-        watcher.watch(watch_path, RecursiveMode::NonRecursive)
-            .map_err(|e| crate::YamlBaseError::Io(std::io::Error::other(
-                format!("Failed to watch path: {}", e)
-            )))?;
-        
+        watcher
+            .watch(watch_path, RecursiveMode::NonRecursive)
+            .map_err(|e| {
+                crate::YamlBaseError::Io(std::io::Error::other(format!(
+                    "Failed to watch path: {}",
+                    e
+                )))
+            })?;
+
         self.watcher = Some(watcher);
 
         // Spawn the reload task
         tokio::spawn(async move {
             let mut last_reload = std::time::Instant::now();
-            
+
             loop {
                 tokio::select! {
                     Some(event) = rx.recv() => {
@@ -105,10 +113,10 @@ impl HotReloadManager {
                         last_reload = now;
 
                         info!("📁 Detected change in YAML file, reloading...");
-                        
+
                         // Wait a bit for file write to complete
                         tokio::time::sleep(Duration::from_millis(100)).await;
-                        
+
                         match Self::reload_database(&yaml_path, &database, &auth_config).await {
                             Ok(stats) => {
                                 info!(
@@ -189,7 +197,8 @@ impl Database {
             if let Some(new_table) = new_db.tables.get(table_name) {
                 // Check column compatibility
                 for old_col in &old_table.columns {
-                    if let Some(new_col) = new_table.columns.iter().find(|c| c.name == old_col.name) {
+                    if let Some(new_col) = new_table.columns.iter().find(|c| c.name == old_col.name)
+                    {
                         // Warn about type changes
                         if old_col.sql_type != new_col.sql_type {
                             errors.push(format!(
@@ -213,8 +222,8 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::NamedTempFile;
     use std::io::Write;
+    use tempfile::NamedTempFile;
 
     #[tokio::test]
     async fn test_hot_reload_detection() {
@@ -235,12 +244,13 @@ tables:
       - id: 1
         name: "Alice"
 "#
-        ).unwrap();
+        )
+        .unwrap();
         temp_file.flush().unwrap();
 
         // Parse initial database
         let (db, auth) = parse_yaml_database(temp_file.path()).await.unwrap();
-        
+
         let database = Arc::new(RwLock::new(db));
         let auth_config = Arc::new(RwLock::new(auth));
 
@@ -263,7 +273,7 @@ tables:
 
         // Modify the file
         tokio::time::sleep(Duration::from_millis(1000)).await;
-        
+
         writeln!(
             temp_file,
             r#"
@@ -281,7 +291,8 @@ tables:
       - id: 2
         name: "Bob"
 "#
-        ).unwrap();
+        )
+        .unwrap();
         temp_file.flush().unwrap();
 
         // Wait for reload

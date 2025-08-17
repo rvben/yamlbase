@@ -1,9 +1,9 @@
 use bytes::{BufMut, BytesMut};
+use chrono::{Datelike, Timelike};
 use std::collections::HashMap;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tracing::debug;
-use chrono::{Datelike, Timelike};
 
 use crate::YamlBaseError;
 use crate::database::Value;
@@ -78,11 +78,13 @@ impl MySqlBinaryProtocol {
     ) -> crate::Result<bool> {
         match command {
             COM_STMT_PREPARE => {
-                self.handle_stmt_prepare(payload, stream, sequence_id).await?;
+                self.handle_stmt_prepare(payload, stream, sequence_id)
+                    .await?;
                 Ok(true)
             }
             COM_STMT_EXECUTE => {
-                self.handle_stmt_execute(payload, stream, sequence_id).await?;
+                self.handle_stmt_execute(payload, stream, sequence_id)
+                    .await?;
                 Ok(true)
             }
             COM_STMT_CLOSE => {
@@ -103,9 +105,10 @@ impl MySqlBinaryProtocol {
         stream: &mut TcpStream,
         sequence_id: &mut u8,
     ) -> crate::Result<()> {
-        let query = std::str::from_utf8(payload)
-            .map_err(|_| YamlBaseError::Protocol("Invalid UTF-8 in prepared statement".to_string()))?;
-        
+        let query = std::str::from_utf8(payload).map_err(|_| {
+            YamlBaseError::Protocol("Invalid UTF-8 in prepared statement".to_string())
+        })?;
+
         debug!("Preparing statement: {}", query);
 
         // For now, we'll just create a placeholder prepared statement
@@ -128,22 +131,22 @@ impl MySqlBinaryProtocol {
 
         // Send STMT_PREPARE_OK response
         let mut packet = BytesMut::new();
-        
+
         // Status (0x00 = OK)
         packet.put_u8(STMT_OK);
-        
+
         // Statement ID
         packet.put_u32_le(stmt_id);
-        
+
         // Number of columns
         packet.put_u16_le(0); // For now, assume no columns in prepare response
-        
+
         // Number of parameters
         packet.put_u16_le(param_count);
-        
+
         // Reserved
         packet.put_u8(0);
-        
+
         // Warning count
         packet.put_u16_le(0);
 
@@ -163,19 +166,23 @@ impl MySqlBinaryProtocol {
         sequence_id: &mut u8,
     ) -> crate::Result<()> {
         if payload.len() < 4 {
-            return Err(YamlBaseError::Protocol("Invalid STMT_EXECUTE packet".to_string()));
+            return Err(YamlBaseError::Protocol(
+                "Invalid STMT_EXECUTE packet".to_string(),
+            ));
         }
 
         let stmt_id = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
-        
+
         debug!("Executing prepared statement ID: {}", stmt_id);
 
-        let _stmt = self.statements.get(&stmt_id)
+        let _stmt = self
+            .statements
+            .get(&stmt_id)
             .ok_or_else(|| YamlBaseError::Protocol("Unknown statement ID".to_string()))?;
 
         // For now, we'll just execute the query as-is without parameter substitution
         // In a real implementation, we'd parse the parameters and substitute them
-        
+
         // Since we don't have access to the query executor here, we'll send a simple OK response
         // This is a placeholder implementation
         let mut packet = BytesMut::new();
@@ -192,15 +199,17 @@ impl MySqlBinaryProtocol {
 
     fn handle_stmt_close(&mut self, payload: &[u8]) -> crate::Result<()> {
         if payload.len() < 4 {
-            return Err(YamlBaseError::Protocol("Invalid STMT_CLOSE packet".to_string()));
+            return Err(YamlBaseError::Protocol(
+                "Invalid STMT_CLOSE packet".to_string(),
+            ));
         }
 
         let stmt_id = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
-        
+
         debug!("Closing prepared statement ID: {}", stmt_id);
-        
+
         self.statements.remove(&stmt_id);
-        
+
         // STMT_CLOSE doesn't send a response
         Ok(())
     }
@@ -212,11 +221,13 @@ impl MySqlBinaryProtocol {
         sequence_id: &mut u8,
     ) -> crate::Result<()> {
         if payload.len() < 4 {
-            return Err(YamlBaseError::Protocol("Invalid STMT_RESET packet".to_string()));
+            return Err(YamlBaseError::Protocol(
+                "Invalid STMT_RESET packet".to_string(),
+            ));
         }
 
         let stmt_id = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
-        
+
         debug!("Resetting prepared statement ID: {}", stmt_id);
 
         // Verify statement exists
@@ -243,8 +254,11 @@ impl MySqlBinaryProtocol {
         sequence_id: &mut u8,
         result: &QueryResult,
     ) -> crate::Result<()> {
-        debug!("Sending binary result set with {} columns and {} rows", 
-               result.columns.len(), result.rows.len());
+        debug!(
+            "Sending binary result set with {} columns and {} rows",
+            result.columns.len(),
+            result.rows.len()
+        );
 
         // Send column count
         let mut packet = BytesMut::new();
@@ -253,47 +267,49 @@ impl MySqlBinaryProtocol {
 
         // Send column definitions
         for (i, column_name) in result.columns.iter().enumerate() {
-            let column_type = result.column_types.get(i)
+            let column_type = result
+                .column_types
+                .get(i)
                 .unwrap_or(&crate::yaml::schema::SqlType::Text);
-            
+
             let mut col_packet = BytesMut::new();
-            
+
             // Catalog
             self.put_lenenc_string(&mut col_packet, "def");
-            
+
             // Schema
             self.put_lenenc_string(&mut col_packet, "");
-            
+
             // Table
             self.put_lenenc_string(&mut col_packet, "");
-            
+
             // Original table
             self.put_lenenc_string(&mut col_packet, "");
-            
+
             // Column name
             self.put_lenenc_string(&mut col_packet, column_name);
-            
+
             // Original column name
             self.put_lenenc_string(&mut col_packet, column_name);
-            
+
             // Length of fixed-length fields (always 0x0c)
             col_packet.put_u8(0x0c);
-            
+
             // Character set (utf8mb4)
             col_packet.put_u16_le(33);
-            
+
             // Column length
             col_packet.put_u32_le(255);
-            
+
             // Column type
             col_packet.put_u8(self.sql_type_to_mysql_type(column_type));
-            
+
             // Flags
             col_packet.put_u16_le(0);
-            
+
             // Decimals
             col_packet.put_u8(0);
-            
+
             // Reserved
             col_packet.put_u16_le(0);
 
@@ -310,14 +326,14 @@ impl MySqlBinaryProtocol {
         // Send binary encoded rows
         for row in &result.rows {
             let mut row_packet = BytesMut::new();
-            
+
             // Binary row packet header
             row_packet.put_u8(0x00);
-            
+
             // NULL bitmap
             let null_bitmap_len = (result.columns.len() + 7 + 2) / 8;
             let mut null_bitmap = vec![0u8; null_bitmap_len];
-            
+
             for (i, value) in row.iter().enumerate() {
                 if matches!(value, Value::Null) {
                     let byte_index = (i + 2) / 8;
@@ -325,13 +341,15 @@ impl MySqlBinaryProtocol {
                     null_bitmap[byte_index] |= 1 << bit_index;
                 }
             }
-            
+
             row_packet.put_slice(&null_bitmap);
-            
+
             // Binary encoded values
             for (i, value) in row.iter().enumerate() {
                 if !matches!(value, Value::Null) {
-                    let column_type = result.column_types.get(i)
+                    let column_type = result
+                        .column_types
+                        .get(i)
                         .unwrap_or(&crate::yaml::schema::SqlType::Text);
                     self.encode_binary_value(&mut row_packet, value, column_type);
                 }
@@ -379,19 +397,17 @@ impl MySqlBinaryProtocol {
             Value::Null => {
                 // NULL values are handled by the NULL bitmap, nothing to encode here
             }
-            Value::Integer(i) => {
-                match sql_type {
-                    crate::yaml::schema::SqlType::Boolean => {
-                        packet.put_u8(*i as u8);
-                    }
-                    crate::yaml::schema::SqlType::Integer => {
-                        packet.put_u32_le(*i as u32);
-                    }
-                    _ => {
-                        packet.put_u64_le(*i as u64);
-                    }
+            Value::Integer(i) => match sql_type {
+                crate::yaml::schema::SqlType::Boolean => {
+                    packet.put_u8(*i as u8);
                 }
-            }
+                crate::yaml::schema::SqlType::Integer => {
+                    packet.put_u32_le(*i as u32);
+                }
+                _ => {
+                    packet.put_u64_le(*i as u64);
+                }
+            },
             Value::Float(f) => {
                 packet.put_f32_le(*f);
             }
@@ -413,9 +429,10 @@ impl MySqlBinaryProtocol {
             }
             Value::Timestamp(dt) => {
                 // MySQL binary datetime format: length + year + month + day + hour + minute + second + microsecond
-                let has_time = dt.hour() != 0 || dt.minute() != 0 || dt.second() != 0 || dt.nanosecond() != 0;
+                let has_time =
+                    dt.hour() != 0 || dt.minute() != 0 || dt.second() != 0 || dt.nanosecond() != 0;
                 let has_microseconds = dt.nanosecond() != 0;
-                
+
                 if !has_time {
                     packet.put_u8(4); // date only
                     packet.put_u16_le(dt.year() as u16);
