@@ -8,8 +8,8 @@ use tracing::{debug, info, warn};
 use crate::YamlBaseError;
 use crate::config::Config;
 use crate::database::{Storage, Value};
-use crate::protocol::mysql_caching_sha2::{CACHING_SHA2_PLUGIN_NAME, CachingSha2Auth};
 use crate::protocol::mysql_binary::MySqlBinaryProtocol;
+use crate::protocol::mysql_caching_sha2::{CACHING_SHA2_PLUGIN_NAME, CachingSha2Auth};
 use crate::protocol::mysql_system::MySqlSystemVariables;
 use crate::sql::{QueryExecutor, parse_sql};
 
@@ -199,10 +199,12 @@ impl MySqlProtocol {
                     let query = std::str::from_utf8(&packet[1..]).map_err(|_| {
                         YamlBaseError::Protocol("Invalid UTF-8 in query".to_string())
                     })?;
-                    
+
                     if let Err(e) = self.handle_query(&mut stream, &mut state, query).await {
                         warn!("Error handling query '{}': {}", query, e);
-                        let _ = self.send_error(&mut stream, &mut state, 1146, "42S02", &e.to_string()).await;
+                        let _ = self
+                            .send_error(&mut stream, &mut state, 1146, "42S02", &e.to_string())
+                            .await;
                     }
                 }
                 COM_QUIT => {
@@ -220,19 +222,32 @@ impl MySqlProtocol {
                 }
                 COM_STMT_PREPARE | COM_STMT_EXECUTE | COM_STMT_CLOSE | COM_STMT_RESET => {
                     // Handle binary protocol commands
-                    match self.binary_protocol.handle_binary_command(
-                        command,
-                        &packet[1..],
-                        &mut stream,
-                        &mut state.sequence_id,
-                    ).await {
+                    match self
+                        .binary_protocol
+                        .handle_binary_command(
+                            command,
+                            &packet[1..],
+                            &mut stream,
+                            &mut state.sequence_id,
+                        )
+                        .await
+                    {
                         Ok(handled) => {
                             if handled {
                                 state.using_binary_protocol = true;
                             } else {
-                                debug!("Binary protocol handler declined command: 0x{:02x}", command);
-                                self.send_error(&mut stream, &mut state, 1047, "08S01", "Unknown command")
-                                    .await?;
+                                debug!(
+                                    "Binary protocol handler declined command: 0x{:02x}",
+                                    command
+                                );
+                                self.send_error(
+                                    &mut stream,
+                                    &mut state,
+                                    1047,
+                                    "08S01",
+                                    "Unknown command",
+                                )
+                                .await?;
                             }
                         }
                         Err(e) => {
@@ -285,7 +300,7 @@ impl MySqlProtocol {
             | CLIENT_SECURE_CONNECTION
             | CLIENT_PLUGIN_AUTH
             | CLIENT_DEPRECATE_EOF;
-        
+
         state.capabilities = capabilities;
         packet.put_u16_le((capabilities & 0xFFFF) as u16);
 
@@ -322,11 +337,13 @@ impl MySqlProtocol {
         packet: &[u8],
     ) -> crate::Result<(String, Vec<u8>, Option<String>, Option<String>)> {
         debug!("Parsing handshake response, packet len: {}", packet.len());
-        
+
         if packet.len() < 32 {
-            return Err(YamlBaseError::Protocol("Handshake response too short".to_string()));
+            return Err(YamlBaseError::Protocol(
+                "Handshake response too short".to_string(),
+            ));
         }
-        
+
         let mut pos = 0;
 
         // Parse client capabilities (4 bytes)
@@ -363,7 +380,7 @@ impl MySqlProtocol {
         if pos >= packet.len() {
             return Ok((username, Vec::new(), None, None));
         }
-        
+
         let auth_len = packet[pos] as usize;
         debug!("Auth response length: {}", auth_len);
         pos += 1;
@@ -449,8 +466,13 @@ impl MySqlProtocol {
         }
 
         // Handle system variable queries first
-        if self.system_variables.is_system_variable_query(query_trimmed) {
-            return self.handle_system_variable_query(stream, state, query_trimmed).await;
+        if self
+            .system_variables
+            .is_system_variable_query(query_trimmed)
+        {
+            return self
+                .handle_system_variable_query(stream, state, query_trimmed)
+                .await;
         }
 
         // Handle SET commands
@@ -467,12 +489,16 @@ impl MySqlProtocol {
 
         // Handle DESCRIBE/DESC commands
         if query_upper.starts_with("DESCRIBE ") || query_upper.starts_with("DESC ") {
-            return self.handle_describe_command(stream, state, query_trimmed).await;
+            return self
+                .handle_describe_command(stream, state, query_trimmed)
+                .await;
         }
 
         // Handle information_schema queries
         if query_upper.contains("INFORMATION_SCHEMA") {
-            return self.handle_information_schema_query(stream, state, query_trimmed).await;
+            return self
+                .handle_information_schema_query(stream, state, query_trimmed)
+                .await;
         }
 
         // Preprocess MySQL-specific syntax
@@ -547,18 +573,16 @@ impl MySqlProtocol {
         }
 
         // Handle MySQL-specific functions and syntax
-        static MYSQL_FUNCTION_RE: Lazy<Result<Regex, regex::Error>> = Lazy::new(|| {
-            Regex::new(r"(?i)\bIFNULL\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)")
-        });
+        static MYSQL_FUNCTION_RE: Lazy<Result<Regex, regex::Error>> =
+            Lazy::new(|| Regex::new(r"(?i)\bIFNULL\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)"));
 
         if let Ok(ref re) = *MYSQL_FUNCTION_RE {
             result = re.replace_all(&result, "COALESCE($1, $2)").to_string();
         }
 
         // Handle MySQL LIMIT syntax without OFFSET
-        static LIMIT_RE: Lazy<Result<Regex, regex::Error>> = Lazy::new(|| {
-            Regex::new(r"(?i)\bLIMIT\s+(\d+)\s*,\s*(\d+)\b")
-        });
+        static LIMIT_RE: Lazy<Result<Regex, regex::Error>> =
+            Lazy::new(|| Regex::new(r"(?i)\bLIMIT\s+(\d+)\s*,\s*(\d+)\b"));
 
         if let Ok(ref re) = *LIMIT_RE {
             result = re.replace_all(&result, "LIMIT $2 OFFSET $1").to_string();
@@ -576,10 +600,10 @@ impl MySqlProtocol {
     ) -> crate::Result<()> {
         let query_upper = query.to_uppercase();
 
-        if query_upper.starts_with("SHOW VARIABLES") || 
-           query_upper.starts_with("SHOW SESSION VARIABLES") ||
-           query_upper.starts_with("SHOW GLOBAL VARIABLES") {
-            
+        if query_upper.starts_with("SHOW VARIABLES")
+            || query_upper.starts_with("SHOW SESSION VARIABLES")
+            || query_upper.starts_with("SHOW GLOBAL VARIABLES")
+        {
             // Extract LIKE pattern if present
             let pattern = if let Some(like_pos) = query_upper.find(" LIKE ") {
                 let pattern_part = &query[like_pos + 6..].trim();
@@ -594,16 +618,15 @@ impl MySqlProtocol {
             // Handle SELECT @@variable queries
             use regex::Regex;
             let re = Regex::new(r"@@(\w+)").unwrap();
-            let variables: Vec<&str> = re.find_iter(query)
-                .map(|m| m.as_str())
-                .collect();
+            let variables: Vec<&str> = re.find_iter(query).map(|m| m.as_str()).collect();
 
             if variables.len() == 1 {
                 let var_name = variables[0].trim_start_matches("@@");
                 let result = self.system_variables.handle_variable_query(var_name);
                 self.send_query_result(stream, state, &result).await
             } else if variables.len() > 1 {
-                let var_names: Vec<&str> = variables.iter()
+                let var_names: Vec<&str> = variables
+                    .iter()
                     .map(|v| v.trim_start_matches("@@"))
                     .collect();
                 let result = self.system_variables.handle_multiple_variables(&var_names);
@@ -613,8 +636,14 @@ impl MySqlProtocol {
                     .await
             }
         } else {
-            self.send_error(stream, state, 1064, "42000", "Unknown system variable query")
-                .await
+            self.send_error(
+                stream,
+                state,
+                1064,
+                "42000",
+                "Unknown system variable query",
+            )
+            .await
         }
     }
 
@@ -632,11 +661,17 @@ impl MySqlProtocol {
             self.handle_show_tables(stream, state, query).await
         } else if query_upper.starts_with("SHOW CREATE TABLE") {
             self.handle_show_create_table(stream, state, query).await
-        } else if query_upper.starts_with("SHOW DATABASES") || query_upper.starts_with("SHOW SCHEMAS") {
+        } else if query_upper.starts_with("SHOW DATABASES")
+            || query_upper.starts_with("SHOW SCHEMAS")
+        {
             self.handle_show_databases(stream, state).await
-        } else if query_upper.starts_with("SHOW COLUMNS") || query_upper.starts_with("SHOW FIELDS") {
+        } else if query_upper.starts_with("SHOW COLUMNS") || query_upper.starts_with("SHOW FIELDS")
+        {
             self.handle_show_columns(stream, state, query).await
-        } else if query_upper.starts_with("SHOW INDEX") || query_upper.starts_with("SHOW INDEXES") || query_upper.starts_with("SHOW KEYS") {
+        } else if query_upper.starts_with("SHOW INDEX")
+            || query_upper.starts_with("SHOW INDEXES")
+            || query_upper.starts_with("SHOW KEYS")
+        {
             self.handle_show_indexes(stream, state, query).await
         } else if query_upper.starts_with("SHOW STATUS") {
             self.handle_show_status(stream, state).await
@@ -677,7 +712,10 @@ impl MySqlProtocol {
 
         let result = crate::sql::executor::QueryResult {
             columns: vec![
-                format!("Tables_in_{}", self.executor.storage().database().read().await.name),
+                format!(
+                    "Tables_in_{}",
+                    self.executor.storage().database().read().await.name
+                ),
                 "Table_type".to_string(),
             ],
             column_types: vec![
@@ -730,10 +768,21 @@ impl MySqlProtocol {
         // Extract table name from query
         let parts: Vec<&str> = query.split_whitespace().collect();
         if parts.len() < 4 {
-            return self.send_error(stream, state, 1064, "42000", "Invalid SHOW CREATE TABLE syntax").await;
+            return self
+                .send_error(
+                    stream,
+                    state,
+                    1064,
+                    "42000",
+                    "Invalid SHOW CREATE TABLE syntax",
+                )
+                .await;
         }
 
-        let table_name = parts[3].trim_matches('`').trim_matches('"').trim_matches('\'');
+        let table_name = parts[3]
+            .trim_matches('`')
+            .trim_matches('"')
+            .trim_matches('\'');
 
         let storage = self.executor.storage();
         let db = storage.database();
@@ -741,12 +790,12 @@ impl MySqlProtocol {
 
         if let Some(table) = db_guard.tables.get(table_name) {
             let mut create_sql = format!("CREATE TABLE `{}` (\n", table_name);
-            
+
             for (i, column) in table.columns.iter().enumerate() {
                 if i > 0 {
                     create_sql.push_str(",\n");
                 }
-                
+
                 let mysql_type = match &column.sql_type {
                     crate::yaml::schema::SqlType::Integer => "int(11)",
                     crate::yaml::schema::SqlType::BigInt => "bigint(20)",
@@ -768,7 +817,11 @@ impl MySqlProtocol {
                     "  `{}` {} {}",
                     column.name,
                     mysql_type,
-                    if column.nullable { "DEFAULT NULL" } else { "NOT NULL" }
+                    if column.nullable {
+                        "DEFAULT NULL"
+                    } else {
+                        "NOT NULL"
+                    }
                 ));
             }
 
@@ -796,7 +849,8 @@ impl MySqlProtocol {
                 1146,
                 "42S02",
                 &format!("Table '{}' doesn't exist", table_name),
-            ).await
+            )
+            .await
         }
     }
 
@@ -837,10 +891,17 @@ impl MySqlProtocol {
         let query_upper = query.to_uppercase();
         let table_name = if let Some(from_pos) = query_upper.find(" FROM ") {
             let table_part = &query[from_pos + 6..].trim();
-            table_part.split_whitespace().next().unwrap_or("")
-                .trim_matches('`').trim_matches('"').trim_matches('\'')
+            table_part
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches('`')
+                .trim_matches('"')
+                .trim_matches('\'')
         } else {
-            return self.send_error(stream, state, 1064, "42000", "Invalid SHOW COLUMNS syntax").await;
+            return self
+                .send_error(stream, state, 1064, "42000", "Invalid SHOW COLUMNS syntax")
+                .await;
         };
 
         let storage = self.executor.storage();
@@ -849,7 +910,7 @@ impl MySqlProtocol {
 
         if let Some(table) = db_guard.tables.get(table_name) {
             let mut rows = Vec::new();
-            
+
             for column in &table.columns {
                 let mysql_type = match &column.sql_type {
                     crate::yaml::schema::SqlType::Integer => "int(11)",
@@ -908,7 +969,8 @@ impl MySqlProtocol {
                 1146,
                 "42S02",
                 &format!("Table '{}' doesn't exist", table_name),
-            ).await
+            )
+            .await
         }
     }
 
@@ -952,9 +1014,18 @@ impl MySqlProtocol {
         debug!("Handling SHOW STATUS");
 
         let rows = vec![
-            vec![Value::Text("Connections".to_string()), Value::Text("1".to_string())],
-            vec![Value::Text("Uptime".to_string()), Value::Text("3600".to_string())],
-            vec![Value::Text("Threads_connected".to_string()), Value::Text("1".to_string())],
+            vec![
+                Value::Text("Connections".to_string()),
+                Value::Text("1".to_string()),
+            ],
+            vec![
+                Value::Text("Uptime".to_string()),
+                Value::Text("3600".to_string()),
+            ],
+            vec![
+                Value::Text("Threads_connected".to_string()),
+                Value::Text("1".to_string()),
+            ],
         ];
 
         let result = crate::sql::executor::QueryResult {
@@ -980,7 +1051,9 @@ impl MySqlProtocol {
             vec![
                 Value::Text("InnoDB".to_string()),
                 Value::Text("DEFAULT".to_string()),
-                Value::Text("Supports transactions, row-level locking, and foreign keys".to_string()),
+                Value::Text(
+                    "Supports transactions, row-level locking, and foreign keys".to_string(),
+                ),
                 Value::Text("YES".to_string()),
                 Value::Text("YES".to_string()),
                 Value::Text("YES".to_string()),
@@ -1096,8 +1169,11 @@ impl MySqlProtocol {
         query: &str,
     ) -> crate::Result<()> {
         // DESCRIBE is equivalent to SHOW COLUMNS
-        let show_query = query.replacen("DESCRIBE", "SHOW COLUMNS FROM", 1)
-            .replacen("DESC", "SHOW COLUMNS FROM", 1);
+        let show_query = query.replacen("DESCRIBE", "SHOW COLUMNS FROM", 1).replacen(
+            "DESC",
+            "SHOW COLUMNS FROM",
+            1,
+        );
         self.handle_show_columns(stream, state, &show_query).await
     }
 
@@ -1112,11 +1188,14 @@ impl MySqlProtocol {
         let query_upper = query.to_uppercase();
 
         if query_upper.contains("INFORMATION_SCHEMA.TABLES") {
-            self.handle_information_schema_tables(stream, state, query).await
+            self.handle_information_schema_tables(stream, state, query)
+                .await
         } else if query_upper.contains("INFORMATION_SCHEMA.COLUMNS") {
-            self.handle_information_schema_columns(stream, state, query).await
+            self.handle_information_schema_columns(stream, state, query)
+                .await
         } else if query_upper.contains("INFORMATION_SCHEMA.SCHEMATA") {
-            self.handle_information_schema_schemata(stream, state, query).await
+            self.handle_information_schema_schemata(stream, state, query)
+                .await
         } else {
             // For unhandled information_schema queries, return empty result
             let result = crate::sql::executor::QueryResult {
@@ -1143,27 +1222,27 @@ impl MySqlProtocol {
         let mut rows = Vec::new();
         for (table_name, _table) in &db_guard.tables {
             rows.push(vec![
-                Value::Text("def".to_string()), // TABLE_CATALOG
-                Value::Text(db_guard.name.clone()), // TABLE_SCHEMA
-                Value::Text(table_name.clone()), // TABLE_NAME
-                Value::Text("BASE TABLE".to_string()), // TABLE_TYPE
-                Value::Text("InnoDB".to_string()), // ENGINE
-                Value::Text("10".to_string()), // VERSION
-                Value::Text("Dynamic".to_string()), // ROW_FORMAT
-                Value::Text("0".to_string()), // TABLE_ROWS (we don't track this)
-                Value::Text("0".to_string()), // AVG_ROW_LENGTH
-                Value::Text("0".to_string()), // DATA_LENGTH
-                Value::Text("0".to_string()), // MAX_DATA_LENGTH
-                Value::Text("0".to_string()), // INDEX_LENGTH
-                Value::Text("0".to_string()), // DATA_FREE
-                Value::Null, // AUTO_INCREMENT
-                Value::Null, // CREATE_TIME
-                Value::Null, // UPDATE_TIME
-                Value::Null, // CHECK_TIME
+                Value::Text("def".to_string()),                // TABLE_CATALOG
+                Value::Text(db_guard.name.clone()),            // TABLE_SCHEMA
+                Value::Text(table_name.clone()),               // TABLE_NAME
+                Value::Text("BASE TABLE".to_string()),         // TABLE_TYPE
+                Value::Text("InnoDB".to_string()),             // ENGINE
+                Value::Text("10".to_string()),                 // VERSION
+                Value::Text("Dynamic".to_string()),            // ROW_FORMAT
+                Value::Text("0".to_string()),                  // TABLE_ROWS (we don't track this)
+                Value::Text("0".to_string()),                  // AVG_ROW_LENGTH
+                Value::Text("0".to_string()),                  // DATA_LENGTH
+                Value::Text("0".to_string()),                  // MAX_DATA_LENGTH
+                Value::Text("0".to_string()),                  // INDEX_LENGTH
+                Value::Text("0".to_string()),                  // DATA_FREE
+                Value::Null,                                   // AUTO_INCREMENT
+                Value::Null,                                   // CREATE_TIME
+                Value::Null,                                   // UPDATE_TIME
+                Value::Null,                                   // CHECK_TIME
                 Value::Text("utf8mb4_0900_ai_ci".to_string()), // TABLE_COLLATION
-                Value::Null, // CHECKSUM
-                Value::Text("".to_string()), // CREATE_OPTIONS
-                Value::Text("".to_string()), // TABLE_COMMENT
+                Value::Null,                                   // CHECKSUM
+                Value::Text("".to_string()),                   // CREATE_OPTIONS
+                Value::Text("".to_string()),                   // TABLE_COMMENT
             ]);
         }
 
@@ -1233,26 +1312,26 @@ impl MySqlProtocol {
                 };
 
                 rows.push(vec![
-                    Value::Text("def".to_string()), // TABLE_CATALOG
-                    Value::Text(db_guard.name.clone()), // TABLE_SCHEMA
-                    Value::Text(table_name.clone()), // TABLE_NAME
-                    Value::Text(column.name.clone()), // COLUMN_NAME
+                    Value::Text("def".to_string()),         // TABLE_CATALOG
+                    Value::Text(db_guard.name.clone()),     // TABLE_SCHEMA
+                    Value::Text(table_name.clone()),        // TABLE_NAME
+                    Value::Text(column.name.clone()),       // COLUMN_NAME
                     Value::Text((ordinal + 1).to_string()), // ORDINAL_POSITION
                     Value::Text(if column.nullable { "NULL" } else { "" }.to_string()), // COLUMN_DEFAULT
                     Value::Text(if column.nullable { "YES" } else { "NO" }.to_string()), // IS_NULLABLE
                     Value::Text(data_type.to_string()), // DATA_TYPE
-                    Value::Null, // CHARACTER_MAXIMUM_LENGTH
-                    Value::Null, // CHARACTER_OCTET_LENGTH
-                    Value::Null, // NUMERIC_PRECISION
-                    Value::Null, // NUMERIC_SCALE
-                    Value::Null, // DATETIME_PRECISION
+                    Value::Null,                        // CHARACTER_MAXIMUM_LENGTH
+                    Value::Null,                        // CHARACTER_OCTET_LENGTH
+                    Value::Null,                        // NUMERIC_PRECISION
+                    Value::Null,                        // NUMERIC_SCALE
+                    Value::Null,                        // DATETIME_PRECISION
                     Value::Text("utf8mb4".to_string()), // CHARACTER_SET_NAME
                     Value::Text("utf8mb4_0900_ai_ci".to_string()), // COLLATION_NAME
                     Value::Text(column_type.to_string()), // COLUMN_TYPE
-                    Value::Text("".to_string()), // COLUMN_KEY
-                    Value::Text("".to_string()), // EXTRA
+                    Value::Text("".to_string()),        // COLUMN_KEY
+                    Value::Text("".to_string()),        // EXTRA
                     Value::Text("select,insert,update,references".to_string()), // PRIVILEGES
-                    Value::Text("".to_string()), // COLUMN_COMMENT
+                    Value::Text("".to_string()),        // COLUMN_COMMENT
                 ]);
             }
         }
@@ -1305,18 +1384,18 @@ impl MySqlProtocol {
 
         let rows = vec![
             vec![
-                Value::Text("def".to_string()), // CATALOG_NAME
+                Value::Text("def".to_string()),                // CATALOG_NAME
                 Value::Text("information_schema".to_string()), // SCHEMA_NAME
-                Value::Text("utf8mb3".to_string()), // DEFAULT_CHARACTER_SET_NAME
+                Value::Text("utf8mb3".to_string()),            // DEFAULT_CHARACTER_SET_NAME
                 Value::Text("utf8mb3_general_ci".to_string()), // DEFAULT_COLLATION_NAME
-                Value::Null, // SQL_PATH
+                Value::Null,                                   // SQL_PATH
             ],
             vec![
-                Value::Text("def".to_string()), // CATALOG_NAME
-                Value::Text(db_name), // SCHEMA_NAME
-                Value::Text("utf8mb4".to_string()), // DEFAULT_CHARACTER_SET_NAME
+                Value::Text("def".to_string()),                // CATALOG_NAME
+                Value::Text(db_name),                          // SCHEMA_NAME
+                Value::Text("utf8mb4".to_string()),            // DEFAULT_CHARACTER_SET_NAME
                 Value::Text("utf8mb4_0900_ai_ci".to_string()), // DEFAULT_COLLATION_NAME
-                Value::Null, // SQL_PATH
+                Value::Null,                                   // SQL_PATH
             ],
         ];
 
@@ -1608,7 +1687,7 @@ impl MySqlProtocol {
     ) -> crate::Result<Vec<u8>> {
         let mut header = [0u8; 4];
         match stream.read_exact(&mut header).await {
-            Ok(_) => {},
+            Ok(_) => {}
             Err(e) => {
                 debug!("Error reading packet header: {}", e);
                 return Err(YamlBaseError::Io(e));

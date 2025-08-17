@@ -1,16 +1,12 @@
-
-use crate::database::Value;
 use crate::YamlBaseError;
+use crate::database::Value;
 
 /// MySQL-specific SQL functions that enhance compatibility with MySQL clients
 pub struct MySqlFunctions;
 
 impl MySqlFunctions {
     /// Evaluate a MySQL-specific function call
-    pub fn evaluate_function(
-        name: &str,
-        args: &[Value],
-    ) -> Option<crate::Result<Value>> {
+    pub fn evaluate_function(name: &str, args: &[Value]) -> Option<crate::Result<Value>> {
         match name.to_uppercase().as_str() {
             "IFNULL" => Some(Self::ifnull(args)),
             "NULLIF" => Some(Self::nullif(args)),
@@ -54,7 +50,9 @@ impl MySqlFunctions {
     /// IFNULL(expr1, expr2) - returns expr2 if expr1 is NULL, otherwise expr1
     fn ifnull(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 2 {
-            return Err(YamlBaseError::TypeConversion("IFNULL requires exactly 2 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "IFNULL requires exactly 2 arguments".to_string(),
+            ));
         }
 
         match &args[0] {
@@ -66,7 +64,9 @@ impl MySqlFunctions {
     /// NULLIF(expr1, expr2) - returns NULL if expr1 = expr2, otherwise expr1
     fn nullif(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 2 {
-            return Err(YamlBaseError::TypeConversion("NULLIF requires exactly 2 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "NULLIF requires exactly 2 arguments".to_string(),
+            ));
         }
 
         if args[0] == args[1] {
@@ -79,7 +79,9 @@ impl MySqlFunctions {
     /// IF(condition, true_value, false_value) - returns true_value if condition is true
     fn if_function(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 3 {
-            return Err(YamlBaseError::TypeConversion("IF requires exactly 3 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "IF requires exactly 3 arguments".to_string(),
+            ));
         }
 
         let condition = match &args[0] {
@@ -101,7 +103,9 @@ impl MySqlFunctions {
     /// FIND_IN_SET(str, strlist) - returns position of str in comma-separated strlist
     fn find_in_set(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 2 {
-            return Err(YamlBaseError::TypeConversion("FIND_IN_SET requires exactly 2 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "FIND_IN_SET requires exactly 2 arguments".to_string(),
+            ));
         }
 
         let needle = match &args[0] {
@@ -128,7 +132,9 @@ impl MySqlFunctions {
     /// FIELD(str, str1, str2, ...) - returns index of str in the arguments list
     fn field(args: &[Value]) -> crate::Result<Value> {
         if args.is_empty() {
-            return Err(YamlBaseError::TypeConversion("FIELD requires at least 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "FIELD requires at least 1 argument".to_string(),
+            ));
         }
 
         let needle = &args[0];
@@ -145,7 +151,9 @@ impl MySqlFunctions {
     /// ELT(N, str1, str2, ...) - returns the Nth string from the list
     fn elt(args: &[Value]) -> crate::Result<Value> {
         if args.len() < 2 {
-            return Err(YamlBaseError::TypeConversion("ELT requires at least 2 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "ELT requires at least 2 arguments".to_string(),
+            ));
         }
 
         let index = match &args[0] {
@@ -164,7 +172,9 @@ impl MySqlFunctions {
     /// INTERVAL(N, N1, N2, ...) - returns index of first argument that is greater than N
     fn interval(args: &[Value]) -> crate::Result<Value> {
         if args.len() < 2 {
-            return Err(YamlBaseError::TypeConversion("INTERVAL requires at least 2 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "INTERVAL requires at least 2 arguments".to_string(),
+            ));
         }
 
         let needle = match &args[0] {
@@ -191,7 +201,9 @@ impl MySqlFunctions {
     /// GREATEST(value1, value2, ...) - returns the largest value
     fn greatest(args: &[Value]) -> crate::Result<Value> {
         if args.is_empty() {
-            return Err(YamlBaseError::TypeConversion("GREATEST requires at least 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "GREATEST requires at least 1 argument".to_string(),
+            ));
         }
 
         let mut max_val = &args[0];
@@ -207,7 +219,9 @@ impl MySqlFunctions {
     /// LEAST(value1, value2, ...) - returns the smallest value
     fn least(args: &[Value]) -> crate::Result<Value> {
         if args.is_empty() {
-            return Err(YamlBaseError::TypeConversion("LEAST requires at least 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "LEAST requires at least 1 argument".to_string(),
+            ));
         }
 
         let mut min_val = &args[0];
@@ -224,9 +238,17 @@ impl MySqlFunctions {
     fn compare_values(a: &Value, b: &Value) -> i32 {
         match (a, b) {
             (Value::Integer(a), Value::Integer(b)) => a.cmp(b) as i32,
-            (Value::Float(a), Value::Float(b)) => a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal) as i32,
-            (Value::Integer(a), Value::Float(b)) => (*a as f32).partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal) as i32,
-            (Value::Float(a), Value::Integer(b)) => a.partial_cmp(&(*b as f32)).unwrap_or(std::cmp::Ordering::Equal) as i32,
+            (Value::Float(a), Value::Float(b)) => {
+                a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal) as i32
+            }
+            (Value::Integer(a), Value::Float(b)) => (*a as f32)
+                .partial_cmp(b)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                as i32,
+            (Value::Float(a), Value::Integer(b)) => {
+                a.partial_cmp(&(*b as f32))
+                    .unwrap_or(std::cmp::Ordering::Equal) as i32
+            }
             (Value::Text(a), Value::Text(b)) => a.cmp(b) as i32,
             (Value::Null, Value::Null) => 0,
             (Value::Null, _) => -1,
@@ -238,7 +260,9 @@ impl MySqlFunctions {
     /// CONCAT_WS(separator, str1, str2, ...) - concatenate with separator
     fn concat_ws(args: &[Value]) -> crate::Result<Value> {
         if args.len() < 2 {
-            return Err(YamlBaseError::TypeConversion("CONCAT_WS requires at least 2 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "CONCAT_WS requires at least 2 arguments".to_string(),
+            ));
         }
 
         let separator = match &args[0] {
@@ -254,7 +278,7 @@ impl MySqlFunctions {
                 Value::Integer(i) => parts.push(i.to_string()),
                 Value::Float(f) => parts.push(f.to_string()),
                 Value::Boolean(b) => parts.push(if *b { "1" } else { "0" }.to_string()),
-                Value::Null => {}, // Skip NULL values
+                Value::Null => {} // Skip NULL values
                 _ => parts.push(value.to_string()),
             }
         }
@@ -265,7 +289,9 @@ impl MySqlFunctions {
     /// LEFT(str, len) - returns leftmost len characters
     fn left(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 2 {
-            return Err(YamlBaseError::TypeConversion("LEFT requires exactly 2 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "LEFT requires exactly 2 arguments".to_string(),
+            ));
         }
 
         let text = match &args[0] {
@@ -288,7 +314,9 @@ impl MySqlFunctions {
     /// RIGHT(str, len) - returns rightmost len characters
     fn right(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 2 {
-            return Err(YamlBaseError::TypeConversion("RIGHT requires exactly 2 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "RIGHT requires exactly 2 arguments".to_string(),
+            ));
         }
 
         let text = match &args[0] {
@@ -304,7 +332,11 @@ impl MySqlFunctions {
         };
 
         let chars: Vec<char> = text.chars().collect();
-        let start = if chars.len() > len { chars.len() - len } else { 0 };
+        let start = if chars.len() > len {
+            chars.len() - len
+        } else {
+            0
+        };
         let result = chars.iter().skip(start).collect::<String>();
         Ok(Value::Text(result))
     }
@@ -312,7 +344,9 @@ impl MySqlFunctions {
     /// MID/SUBSTRING(str, pos, len) - returns substring
     fn mid(args: &[Value]) -> crate::Result<Value> {
         if args.len() < 2 || args.len() > 3 {
-            return Err(YamlBaseError::TypeConversion("MID requires 2 or 3 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "MID requires 2 or 3 arguments".to_string(),
+            ));
         }
 
         let text = match &args[0] {
@@ -328,7 +362,7 @@ impl MySqlFunctions {
         };
 
         let chars: Vec<char> = text.chars().collect();
-        
+
         if pos >= chars.len() {
             return Ok(Value::Text(String::new()));
         }
@@ -350,7 +384,9 @@ impl MySqlFunctions {
     /// LOCATE(substr, str, pos) - returns position of substr in str
     fn locate(args: &[Value]) -> crate::Result<Value> {
         if args.len() < 2 || args.len() > 3 {
-            return Err(YamlBaseError::TypeConversion("LOCATE requires 2 or 3 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "LOCATE requires 2 or 3 arguments".to_string(),
+            ));
         }
 
         let needle = match &args[0] {
@@ -385,7 +421,9 @@ impl MySqlFunctions {
     /// INSTR(str, substr) - returns position of substr in str (like LOCATE but with arguments swapped)
     fn instr(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 2 {
-            return Err(YamlBaseError::TypeConversion("INSTR requires exactly 2 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "INSTR requires exactly 2 arguments".to_string(),
+            ));
         }
 
         // Swap arguments and call locate
@@ -395,7 +433,9 @@ impl MySqlFunctions {
     /// REVERSE(str) - returns reversed string
     fn reverse(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 1 {
-            return Err(YamlBaseError::TypeConversion("REVERSE requires exactly 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "REVERSE requires exactly 1 argument".to_string(),
+            ));
         }
 
         let text = match &args[0] {
@@ -411,7 +451,9 @@ impl MySqlFunctions {
     /// REPEAT(str, count) - returns string repeated count times
     fn repeat(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 2 {
-            return Err(YamlBaseError::TypeConversion("REPEAT requires exactly 2 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "REPEAT requires exactly 2 arguments".to_string(),
+            ));
         }
 
         let text = match &args[0] {
@@ -432,7 +474,9 @@ impl MySqlFunctions {
     /// SPACE(N) - returns string of N spaces
     fn space(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 1 {
-            return Err(YamlBaseError::TypeConversion("SPACE requires exactly 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "SPACE requires exactly 1 argument".to_string(),
+            ));
         }
 
         let count = match &args[0] {
@@ -447,7 +491,9 @@ impl MySqlFunctions {
     /// LPAD(str, len, padstr) - left-pad string to len characters with padstr
     fn lpad(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 3 {
-            return Err(YamlBaseError::TypeConversion("LPAD requires exactly 3 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "LPAD requires exactly 3 arguments".to_string(),
+            ));
         }
 
         let text = match &args[0] {
@@ -482,7 +528,9 @@ impl MySqlFunctions {
     /// RPAD(str, len, padstr) - right-pad string to len characters with padstr
     fn rpad(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 3 {
-            return Err(YamlBaseError::TypeConversion("RPAD requires exactly 3 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "RPAD requires exactly 3 arguments".to_string(),
+            ));
         }
 
         let text = match &args[0] {
@@ -517,7 +565,9 @@ impl MySqlFunctions {
     /// STRCMP(str1, str2) - compare strings (-1, 0, 1)
     fn strcmp(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 2 {
-            return Err(YamlBaseError::TypeConversion("STRCMP requires exactly 2 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "STRCMP requires exactly 2 arguments".to_string(),
+            ));
         }
 
         let str1 = match &args[0] {
@@ -544,7 +594,9 @@ impl MySqlFunctions {
     /// CHAR_LENGTH/CHARACTER_LENGTH(str) - returns character length
     fn char_length(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 1 {
-            return Err(YamlBaseError::TypeConversion("CHAR_LENGTH requires exactly 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "CHAR_LENGTH requires exactly 1 argument".to_string(),
+            ));
         }
 
         let text = match &args[0] {
@@ -559,7 +611,9 @@ impl MySqlFunctions {
     /// BIT_LENGTH(str) - returns bit length
     fn bit_length(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 1 {
-            return Err(YamlBaseError::TypeConversion("BIT_LENGTH requires exactly 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "BIT_LENGTH requires exactly 1 argument".to_string(),
+            ));
         }
 
         let text = match &args[0] {
@@ -574,7 +628,9 @@ impl MySqlFunctions {
     /// OCT(N) - returns octal representation
     fn oct(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 1 {
-            return Err(YamlBaseError::TypeConversion("OCT requires exactly 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "OCT requires exactly 1 argument".to_string(),
+            ));
         }
 
         let num = match &args[0] {
@@ -589,7 +645,9 @@ impl MySqlFunctions {
     /// HEX(N) - returns hexadecimal representation
     fn hex(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 1 {
-            return Err(YamlBaseError::TypeConversion("HEX requires exactly 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "HEX requires exactly 1 argument".to_string(),
+            ));
         }
 
         match &args[0] {
@@ -606,7 +664,9 @@ impl MySqlFunctions {
     /// UNHEX(str) - converts hex string to binary
     fn unhex(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 1 {
-            return Err(YamlBaseError::TypeConversion("UNHEX requires exactly 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "UNHEX requires exactly 1 argument".to_string(),
+            ));
         }
 
         let hex_str = match &args[0] {
@@ -637,7 +697,9 @@ impl MySqlFunctions {
     /// BIN(N) - returns binary representation
     fn bin(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 1 {
-            return Err(YamlBaseError::TypeConversion("BIN requires exactly 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "BIN requires exactly 1 argument".to_string(),
+            ));
         }
 
         let num = match &args[0] {
@@ -652,7 +714,9 @@ impl MySqlFunctions {
     /// CONV(N, from_base, to_base) - converts number between bases
     fn conv(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 3 {
-            return Err(YamlBaseError::TypeConversion("CONV requires exactly 3 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "CONV requires exactly 3 arguments".to_string(),
+            ));
         }
 
         let num_str = match &args[0] {
@@ -716,7 +780,9 @@ impl MySqlFunctions {
     /// FORMAT(X, D) - formats number with D decimal places
     fn format(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 2 {
-            return Err(YamlBaseError::TypeConversion("FORMAT requires exactly 2 arguments".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "FORMAT requires exactly 2 arguments".to_string(),
+            ));
         }
 
         let num = match &args[0] {
@@ -737,7 +803,9 @@ impl MySqlFunctions {
     /// INET_ATON(expr) - converts IP address to number
     fn inet_aton(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 1 {
-            return Err(YamlBaseError::TypeConversion("INET_ATON requires exactly 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "INET_ATON requires exactly 1 argument".to_string(),
+            ));
         }
 
         let ip_str = match &args[0] {
@@ -759,7 +827,9 @@ impl MySqlFunctions {
     /// INET_NTOA(expr) - converts number to IP address
     fn inet_ntoa(args: &[Value]) -> crate::Result<Value> {
         if args.len() != 1 {
-            return Err(YamlBaseError::TypeConversion("INET_NTOA requires exactly 1 argument".to_string()));
+            return Err(YamlBaseError::TypeConversion(
+                "INET_NTOA requires exactly 1 argument".to_string(),
+            ));
         }
 
         let num = match &args[0] {
@@ -803,10 +873,15 @@ mod tests {
 
     #[test]
     fn test_ifnull() {
-        let result = MySqlFunctions::ifnull(&[Value::Null, Value::Text("default".to_string())]).unwrap();
+        let result =
+            MySqlFunctions::ifnull(&[Value::Null, Value::Text("default".to_string())]).unwrap();
         assert_eq!(result, Value::Text("default".to_string()));
 
-        let result = MySqlFunctions::ifnull(&[Value::Text("value".to_string()), Value::Text("default".to_string())]).unwrap();
+        let result = MySqlFunctions::ifnull(&[
+            Value::Text("value".to_string()),
+            Value::Text("default".to_string()),
+        ])
+        .unwrap();
         assert_eq!(result, Value::Text("value".to_string()));
     }
 
@@ -814,29 +889,27 @@ mod tests {
     fn test_find_in_set() {
         let result = MySqlFunctions::find_in_set(&[
             Value::Text("b".to_string()),
-            Value::Text("a,b,c".to_string())
-        ]).unwrap();
+            Value::Text("a,b,c".to_string()),
+        ])
+        .unwrap();
         assert_eq!(result, Value::Integer(2));
 
         let result = MySqlFunctions::find_in_set(&[
             Value::Text("x".to_string()),
-            Value::Text("a,b,c".to_string())
-        ]).unwrap();
+            Value::Text("a,b,c".to_string()),
+        ])
+        .unwrap();
         assert_eq!(result, Value::Integer(0));
     }
 
     #[test]
     fn test_left_right() {
-        let result = MySqlFunctions::left(&[
-            Value::Text("hello".to_string()),
-            Value::Integer(2)
-        ]).unwrap();
+        let result =
+            MySqlFunctions::left(&[Value::Text("hello".to_string()), Value::Integer(2)]).unwrap();
         assert_eq!(result, Value::Text("he".to_string()));
 
-        let result = MySqlFunctions::right(&[
-            Value::Text("hello".to_string()),
-            Value::Integer(2)
-        ]).unwrap();
+        let result =
+            MySqlFunctions::right(&[Value::Text("hello".to_string()), Value::Integer(2)]).unwrap();
         assert_eq!(result, Value::Text("lo".to_string()));
     }
 
