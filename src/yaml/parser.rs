@@ -87,31 +87,65 @@ fn parse_value(yaml_value: &serde_yaml::Value, sql_type: &SqlType) -> crate::Res
             if let Some(i) = n.as_i64() {
                 Ok(DbValue::Integer(i))
             } else {
-                Err(crate::YamlBaseError::TypeConversion(format!(
-                    "Cannot convert {:?} to integer",
-                    n
-                )))
+                // Try to parse as float first to check for overflow/scientific notation
+                if let Some(f) = n.as_f64() {
+                    if f.is_infinite() || f.is_nan() {
+                        return Err(crate::YamlBaseError::TypeConversion(format!(
+                            "Numeric value {:?} is not a valid finite number", n
+                        )));
+                    }
+                    if f > i64::MAX as f64 || f < i64::MIN as f64 {
+                        return Err(crate::YamlBaseError::TypeConversion(format!(
+                            "Numeric value {:?} is too large to fit in an integer (range: {} to {})", 
+                            n, i64::MIN, i64::MAX
+                        )));
+                    }
+                    if f.fract() != 0.0 {
+                        return Err(crate::YamlBaseError::TypeConversion(format!(
+                            "Cannot convert decimal value {:?} to integer", n
+                        )));
+                    }
+                    Ok(DbValue::Integer(f as i64))
+                } else {
+                    Err(crate::YamlBaseError::TypeConversion(format!(
+                        "Cannot convert {:?} to integer - invalid numeric format", n
+                    )))
+                }
             }
         }
 
         (Value::Number(n), SqlType::Float) => {
             if let Some(f) = n.as_f64() {
+                if f.is_infinite() || f.is_nan() {
+                    return Err(crate::YamlBaseError::TypeConversion(format!(
+                        "Numeric value {:?} is not a valid finite number", n
+                    )));
+                }
+                // Check if the value is too large/small for f32
+                if f.is_finite() && (f > f32::MAX as f64 || f < f32::MIN as f64) {
+                    return Err(crate::YamlBaseError::TypeConversion(format!(
+                        "Numeric value {:?} is out of range for float (32-bit)", n
+                    )));
+                }
                 Ok(DbValue::Float(f as f32))
             } else {
                 Err(crate::YamlBaseError::TypeConversion(format!(
-                    "Cannot convert {:?} to float",
-                    n
+                    "Cannot convert {:?} to float - invalid numeric format", n
                 )))
             }
         }
 
         (Value::Number(n), SqlType::Double) => {
             if let Some(f) = n.as_f64() {
+                if f.is_infinite() || f.is_nan() {
+                    return Err(crate::YamlBaseError::TypeConversion(format!(
+                        "Numeric value {:?} is not a valid finite number", n
+                    )));
+                }
                 Ok(DbValue::Double(f))
             } else {
                 Err(crate::YamlBaseError::TypeConversion(format!(
-                    "Cannot convert {:?} to double",
-                    n
+                    "Cannot convert {:?} to double - invalid numeric format", n
                 )))
             }
         }
@@ -127,6 +161,46 @@ fn parse_value(yaml_value: &serde_yaml::Value, sql_type: &SqlType) -> crate::Res
             }
         }
 
+        (Value::String(s), SqlType::Integer) => {
+            // Support string-to-integer conversion for type coercion
+            match s.parse::<i64>() {
+                Ok(i) => Ok(DbValue::Integer(i)),
+                Err(_) => Err(crate::YamlBaseError::TypeConversion(format!(
+                    "Cannot convert string '{}' to integer",
+                    s
+                ))),
+            }
+        }
+        (Value::String(s), SqlType::Decimal(_, _)) => {
+            // Support string-to-decimal conversion
+            match s.parse::<rust_decimal::Decimal>() {
+                Ok(d) => Ok(DbValue::Decimal(d)),
+                Err(_) => Err(crate::YamlBaseError::TypeConversion(format!(
+                    "Cannot convert string '{}' to decimal",
+                    s
+                ))),
+            }
+        }
+        (Value::String(s), SqlType::Float) => {
+            // Support string-to-float conversion
+            match s.parse::<f32>() {
+                Ok(f) if f.is_finite() => Ok(DbValue::Float(f)),
+                _ => Err(crate::YamlBaseError::TypeConversion(format!(
+                    "Cannot convert string '{}' to float",
+                    s
+                ))),
+            }
+        }
+        (Value::String(s), SqlType::Double) => {
+            // Support string-to-double conversion
+            match s.parse::<f64>() {
+                Ok(f) if f.is_finite() => Ok(DbValue::Double(f)),
+                _ => Err(crate::YamlBaseError::TypeConversion(format!(
+                    "Cannot convert string '{}' to double",
+                    s
+                ))),
+            }
+        }
         (Value::String(s), SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Text) => {
             Ok(DbValue::Text(s.clone()))
         }
@@ -148,12 +222,9 @@ fn parse_value(yaml_value: &serde_yaml::Value, sql_type: &SqlType) -> crate::Res
         }
 
         (Value::String(s), SqlType::Date) => {
-            match chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+            match validate_and_parse_date(s) {
                 Ok(d) => Ok(DbValue::Date(d)),
-                Err(_) => Err(crate::YamlBaseError::TypeConversion(format!(
-                    "Cannot parse date: {}",
-                    s
-                ))),
+                Err(e) => Err(crate::YamlBaseError::TypeConversion(e)),
             }
         }
 
@@ -171,14 +242,6 @@ fn parse_value(yaml_value: &serde_yaml::Value, sql_type: &SqlType) -> crate::Res
             Ok(u) => Ok(DbValue::Uuid(u)),
             Err(_) => Err(crate::YamlBaseError::TypeConversion(format!(
                 "Cannot parse UUID: {}",
-                s
-            ))),
-        },
-
-        (Value::String(s), SqlType::Integer) => match s.parse::<i64>() {
-            Ok(i) => Ok(DbValue::Integer(i)),
-            Err(_) => Err(crate::YamlBaseError::TypeConversion(format!(
-                "Cannot parse integer: {}",
                 s
             ))),
         },
@@ -222,6 +285,75 @@ fn parse_default_value(default: &str, sql_type: &SqlType) -> crate::Result<DbVal
                 _ => serde_yaml::Value::String(default.to_string()),
             };
             parse_value(&yaml_value, sql_type)
+        }
+    }
+}
+
+/// Validates and parses a date string with comprehensive error messages
+fn validate_and_parse_date(s: &str) -> Result<chrono::NaiveDate, String> {
+    // First try standard parsing
+    match chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        Ok(d) => Ok(d),
+        Err(_) => {
+            // Provide more specific error messages
+            if s.len() != 10 {
+                return Err(format!("Invalid date format '{}'. Expected format: YYYY-MM-DD", s));
+            }
+            
+            let parts: Vec<&str> = s.split('-').collect();
+            if parts.len() != 3 {
+                return Err(format!("Invalid date format '{}'. Expected format: YYYY-MM-DD", s));
+            }
+            
+            // Validate individual components
+            let year = parts[0].parse::<i32>().map_err(|_| {
+                format!("Invalid year '{}' in date '{}'", parts[0], s)
+            })?;
+            
+            let month = parts[1].parse::<u32>().map_err(|_| {
+                format!("Invalid month '{}' in date '{}'", parts[1], s)
+            })?;
+            
+            let day = parts[2].parse::<u32>().map_err(|_| {
+                format!("Invalid day '{}' in date '{}'", parts[2], s)
+            })?;
+            
+            // Check valid ranges
+            if !(1..=9999).contains(&year) {
+                return Err(format!("Year {} is out of valid range (1-9999) in date '{}'", year, s));
+            }
+            
+            if !(1..=12).contains(&month) {
+                return Err(format!("Month {} is out of valid range (1-12) in date '{}'", month, s));
+            }
+            
+            if !(1..=31).contains(&day) {
+                return Err(format!("Day {} is out of valid range (1-31) in date '{}'", day, s));
+            }
+            
+            // Check for specific invalid dates like February 30th
+            if month == 2 {
+                let is_leap_year = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+                let max_feb_days = if is_leap_year { 29 } else { 28 };
+                if day > max_feb_days {
+                    return Err(format!(
+                        "February {} does not exist in year {} (maximum is {})",
+                        day, year, max_feb_days
+                    ));
+                }
+            }
+            
+            // Check for months with only 30 days
+            if [4, 6, 9, 11].contains(&month) && day > 30 {
+                return Err(format!(
+                    "Month {} only has 30 days, but day {} was specified in date '{}'",
+                    month, day, s
+                ));
+            }
+            
+            // If we get here, try one more time with chrono
+            chrono::NaiveDate::from_ymd_opt(year, month, day)
+                .ok_or_else(|| format!("Invalid date '{}' - date does not exist", s))
         }
     }
 }

@@ -9,7 +9,7 @@ use sqlparser::ast::{
 };
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::debug;
+use tracing::{debug, trace};
 
 use crate::YamlBaseError;
 use crate::database::{Column, Database, Storage, Table, Value};
@@ -967,11 +967,19 @@ impl QueryExecutor {
         let mut all_tables = Vec::new();
         for (identifier, is_derived) in table_refs {
             if is_derived {
-                all_tables.push((identifier.clone(), derived_tables.get(&identifier).unwrap()));
+                all_tables.push((identifier.clone(), derived_tables.get(&identifier).ok_or_else(|| {
+                    YamlBaseError::Database {
+                        message: format!("Derived table '{}' not found", identifier),
+                    }
+                })?));
             } else {
                 // Look up the actual table name (might be aliased)
                 let actual_table_name = table_aliases.get(&identifier).unwrap_or(&identifier);
-                let table = db.get_table(actual_table_name).unwrap();
+                let table = db.get_table(actual_table_name).ok_or_else(|| {
+                    YamlBaseError::Database {
+                        message: format!("Table '{}' not found", actual_table_name),
+                    }
+                })?;
                 all_tables.push((identifier, table));
             }
         }
@@ -1667,10 +1675,18 @@ impl QueryExecutor {
             let _handle_clone = handle.clone();
 
             std::thread::spawn(move || {
-                let rt = tokio::runtime::Runtime::new().unwrap();
+                let rt = match tokio::runtime::Runtime::new() {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        let _ = tx.send(Err(YamlBaseError::Database {
+                            message: format!("Failed to create async runtime: {}", e),
+                        }));
+                        return;
+                    }
+                };
                 let result =
                     rt.block_on(async { executor_clone.execute_query(&subquery_clone).await });
-                tx.send(result).unwrap();
+                let _ = tx.send(result);
             });
 
             rx.recv().map_err(|_| YamlBaseError::Database {
@@ -1753,10 +1769,18 @@ impl QueryExecutor {
             let (tx, rx) = std::sync::mpsc::channel();
 
             std::thread::spawn(move || {
-                let rt = tokio::runtime::Runtime::new().unwrap();
+                let rt = match tokio::runtime::Runtime::new() {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        let _ = tx.send(Err(YamlBaseError::Database {
+                            message: format!("Failed to create async runtime: {}", e),
+                        }));
+                        return;
+                    }
+                };
                 let result =
                     rt.block_on(async { executor_clone.execute_query(&subquery_clone).await });
-                tx.send(result).unwrap();
+                let _ = tx.send(result);
             });
 
             rx.recv().map_err(|_| YamlBaseError::Database {
@@ -2655,11 +2679,19 @@ impl QueryExecutor {
                     let (tx, rx) = std::sync::mpsc::channel();
 
                     std::thread::spawn(move || {
-                        let rt = tokio::runtime::Runtime::new().unwrap();
+                        let rt = match tokio::runtime::Runtime::new() {
+                            Ok(rt) => rt,
+                            Err(e) => {
+                                let _ = tx.send(Err(YamlBaseError::Database {
+                                    message: format!("Failed to create async runtime: {}", e),
+                                }));
+                                return;
+                            }
+                        };
                         let result = rt.block_on(async {
                             executor_clone.execute_query(&subquery_clone).await
                         });
-                        tx.send(result).unwrap();
+                        let _ = tx.send(result);
                     });
 
                     rx.recv().map_err(|_| YamlBaseError::Database {
@@ -7144,7 +7176,11 @@ impl QueryExecutor {
                 }
             }
             Expr::CompoundIdentifier(parts) => {
-                let col_name = parts.last().unwrap().value.clone();
+                let col_name = parts.last().ok_or_else(|| {
+                    YamlBaseError::Database {
+                        message: "Invalid compound identifier - no column name found".to_string(),
+                    }
+                })?.value.clone();
                 if let Some(&idx) = column_map.get(&col_name) {
                     Ok(row.get(idx).cloned().unwrap_or(Value::Null))
                 } else {
@@ -7219,15 +7255,7 @@ impl QueryExecutor {
                 // Convert SQL Value to our Value type
                 match value {
                     sqlparser::ast::Value::Number(n, _) => {
-                        if let Ok(i) = n.parse::<i64>() {
-                            Ok(Value::Integer(i))
-                        } else if let Ok(f) = n.parse::<f64>() {
-                            Ok(Value::Double(f))
-                        } else {
-                            Err(YamlBaseError::Database {
-                                message: format!("Invalid numeric value: {}", n),
-                            })
-                        }
+                        self.parse_numeric_value_safely(n)
                     }
                     sqlparser::ast::Value::SingleQuotedString(s)
                     | sqlparser::ast::Value::DoubleQuotedString(s) => Ok(Value::Text(s.clone())),
@@ -9903,15 +9931,7 @@ impl QueryExecutor {
             }
             Expr::Value(sqlparser::ast::Value::SingleQuotedString(s)) => Ok(Value::Text(s.clone())),
             Expr::Value(sqlparser::ast::Value::Number(n, _)) => {
-                if let Ok(int_val) = n.parse::<i64>() {
-                    Ok(Value::Integer(int_val))
-                } else if let Ok(float_val) = n.parse::<f64>() {
-                    Ok(Value::Double(float_val))
-                } else {
-                    Err(YamlBaseError::Database {
-                        message: format!("Invalid number: {}", n),
-                    })
-                }
+                self.parse_numeric_value_safely(n)
             }
             _ => {
                 // For other expressions, try constant evaluation
@@ -10198,7 +10218,11 @@ impl QueryExecutor {
                                 // Try without time part
                                 match NaiveDate::parse_from_str(value, "%Y-%m-%d") {
                                     Ok(date) => {
-                                        Ok(Value::Timestamp(date.and_hms_opt(0, 0, 0).unwrap()))
+                                        Ok(Value::Timestamp(date.and_hms_opt(0, 0, 0).ok_or_else(|| {
+                                            YamlBaseError::Database {
+                                                message: format!("Invalid time components for date '{}'", value),
+                                            }
+                                        })?))
                                     }
                                     Err(_) => Err(YamlBaseError::Database {
                                         message: format!("Invalid timestamp format: {}", value),
@@ -10214,8 +10238,8 @@ impl QueryExecutor {
                 }
             }
             _ => {
-                eprintln!(
-                    "DEBUG: Unsupported expression in get_join_expr_value: {:?}",
+                trace!(
+                    "Unsupported expression in get_join_expr_value: {:?}",
                     expr
                 );
                 Err(YamlBaseError::NotImplemented(
@@ -10249,6 +10273,39 @@ impl QueryExecutor {
             (Value::Json(a), Value::Json(b)) => a == b,
             (Value::Null, Value::Null) => true,
             (Value::Null, _) | (_, Value::Null) => false,
+            // Handle Text to Numeric type coercion for equality
+            (Value::Text(a), Value::Integer(b)) => {
+                // Try to parse text as integer
+                a.parse::<i64>().map(|a_int| a_int == *b).unwrap_or(false)
+            }
+            (Value::Integer(a), Value::Text(b)) => {
+                // Try to parse text as integer
+                b.parse::<i64>().map(|b_int| *a == b_int).unwrap_or(false)
+            }
+            (Value::Text(a), Value::Double(b)) => {
+                // Try to parse text as double
+                a.parse::<f64>().map(|a_double| a_double == *b).unwrap_or(false)
+            }
+            (Value::Double(a), Value::Text(b)) => {
+                // Try to parse text as double
+                b.parse::<f64>().map(|b_double| *a == b_double).unwrap_or(false)
+            }
+            (Value::Text(a), Value::Float(b)) => {
+                // Try to parse text as float
+                a.parse::<f32>().map(|a_float| a_float == *b).unwrap_or(false)
+            }
+            (Value::Float(a), Value::Text(b)) => {
+                // Try to parse text as float
+                b.parse::<f32>().map(|b_float| *a == b_float).unwrap_or(false)
+            }
+            (Value::Text(a), Value::Decimal(b)) => {
+                // Try to parse text as decimal
+                a.parse::<rust_decimal::Decimal>().map(|a_decimal| a_decimal == *b).unwrap_or(false)
+            }
+            (Value::Decimal(a), Value::Text(b)) => {
+                // Try to parse text as decimal
+                b.parse::<rust_decimal::Decimal>().map(|b_decimal| *a == b_decimal).unwrap_or(false)
+            }
             // Different types are not equal
             _ => false,
         }
@@ -11463,14 +11520,13 @@ impl QueryExecutor {
                     // Support literal values in aggregate expressions (e.g., SUM(price * 1.1))
                     match val {
                         sqlparser::ast::Value::Number(n, _) => {
-                            if let Ok(int_val) = n.parse::<i64>() {
-                                Value::Integer(int_val)
-                            } else if let Ok(float_val) = n.parse::<f64>() {
-                                Value::Float(float_val as f32)
-                            } else {
-                                return Err(YamlBaseError::Database {
-                                    message: format!("Invalid number: {}", n),
-                                });
+                            match self.parse_numeric_value_safely(n)? {
+                                Value::Integer(i) => Value::Integer(i),
+                                Value::Double(d) => Value::Float(d as f32),
+                                Value::Float(f) => Value::Float(f),
+                                v => return Err(YamlBaseError::Database {
+                                    message: format!("Expected numeric value, got: {:?}", v),
+                                }),
                             }
                         }
                         sqlparser::ast::Value::SingleQuotedString(s) => Value::Text(s.clone()),
@@ -11957,6 +12013,50 @@ impl QueryExecutor {
         }
     }
 
+    /// Safely parse numeric values with proper handling of scientific notation and overflow
+    fn parse_numeric_value_safely(&self, n: &str) -> crate::Result<Value> {
+        // First try to parse as integer if it looks like one (no decimal point or scientific notation)
+        if !n.contains('.') && !n.to_lowercase().contains('e') {
+            if let Ok(i) = n.parse::<i64>() {
+                return Ok(Value::Integer(i));
+            }
+        }
+        
+        // Try to parse as float/double, but check for scientific notation limits
+        match n.parse::<f64>() {
+            Ok(f) => {
+                // Check for overflow and underflow
+                if f.is_infinite() {
+                    return Err(crate::YamlBaseError::Database {
+                        message: format!("Numeric value '{}' overflows floating point range", n),
+                    });
+                }
+                if f.is_nan() {
+                    return Err(crate::YamlBaseError::Database {
+                        message: format!("Numeric value '{}' is not a valid number", n),
+                    });
+                }
+                
+                // Check if the value is extremely small (scientific notation like 1e-300)
+                if f != 0.0 && f.abs() < f64::MIN_POSITIVE {
+                    return Err(crate::YamlBaseError::Database {
+                        message: format!("Numeric value '{}' is too small to represent", n),
+                    });
+                }
+                
+                // Check if value should be integer despite being parsed as float
+                if f.fract() == 0.0 && f >= i64::MIN as f64 && f <= i64::MAX as f64 {
+                    Ok(Value::Integer(f as i64))
+                } else {
+                    Ok(Value::Double(f))
+                }
+            }
+            Err(_) => Err(crate::YamlBaseError::Database {
+                message: format!("Invalid numeric value: '{}'", n),
+            }),
+        }
+    }
+
     // CTE (Common Table Expression) support
     async fn execute_query_with_ctes(
         &self,
@@ -11973,8 +12073,8 @@ impl QueryExecutor {
         // Execute each CTE in order - CTEs can reference previously defined CTEs
         for cte_table in &with.cte_tables {
             let cte_name = cte_table.alias.name.value.clone();
-            eprintln!(
-                "DEBUG: Starting to execute CTE '{}' (recursive: {})",
+            trace!(
+                "Starting to execute CTE '{}' (recursive: {})",
                 cte_name, with.recursive
             );
             debug!(
@@ -11993,7 +12093,7 @@ impl QueryExecutor {
                 // Execute regular CTE
                 match &cte_table.query.body.as_ref() {
                     SetExpr::Select(select) => {
-                        eprintln!("DEBUG: CTE has {} FROM items", select.from.len());
+                        trace!("CTE has {} FROM items", select.from.len());
                         // Pass the current CTE results so this CTE can reference previous ones
                         let result = self
                             .execute_select_with_cte_context(
@@ -12003,8 +12103,8 @@ impl QueryExecutor {
                                 &cte_results,
                             )
                             .await?;
-                        eprintln!(
-                            "DEBUG: CTE '{}' query returned {} columns: {:?}",
+                        trace!(
+                            "CTE '{}' query returned {} columns: {:?}",
                             cte_name,
                             result.columns.len(),
                             result.columns
@@ -12052,11 +12152,7 @@ impl QueryExecutor {
                 .collect();
 
             // Store the CTE result for later reference by subsequent CTEs and main query
-            eprintln!(
-                "DEBUG: Storing CTE '{}' with columns: {:?}",
-                cte_name, cte_result.columns
-            );
-            debug!(
+            trace!(
                 "Storing CTE '{}' with columns: {:?}",
                 cte_name, cte_result.columns
             );
@@ -12099,12 +12195,12 @@ impl QueryExecutor {
         cte_results: &std::collections::HashMap<String, QueryResult>,
     ) -> crate::Result<QueryResult> {
         debug!("Executing SELECT with CTE context");
-        eprintln!(
-            "DEBUG execute_select_with_cte_context: FROM items = {}",
+        trace!(
+            "execute_select_with_cte_context: FROM items = {}",
             select.from.len()
         );
-        eprintln!(
-            "DEBUG execute_select_with_cte_context: Available CTEs = {:?}",
+        trace!(
+            "execute_select_with_cte_context: Available CTEs = {:?}",
             cte_results.keys().collect::<Vec<_>>()
         );
 
@@ -12148,18 +12244,18 @@ impl QueryExecutor {
 
         // If no CTE references anywhere, execute normally
         if !has_cte_references {
-            eprintln!("DEBUG: No CTE references found, executing regular SELECT");
+            trace!("No CTE references found, executing regular SELECT");
             let result = self.execute_select(db, select, query).await;
             match &result {
                 Ok(res) => {
-                    eprintln!(
-                        "DEBUG: Regular SELECT (no CTE refs) returned {} columns: {:?}",
+                    trace!(
+                        "Regular SELECT (no CTE refs) returned {} columns: {:?}",
                         res.columns.len(),
                         res.columns
                     );
                 }
                 Err(e) => {
-                    eprintln!("DEBUG: Regular SELECT failed with error: {}", e);
+                    trace!("Regular SELECT failed with error: {}", e);
                 }
             }
             return result;
@@ -12173,7 +12269,7 @@ impl QueryExecutor {
             .any(|table_with_joins| !table_with_joins.joins.is_empty());
 
         if has_joins || select.from.len() > 1 {
-            eprintln!("DEBUG: Using execute_complex_cte_query path");
+            trace!("Using execute_complex_cte_query path");
             // Handle complex queries with JOINs involving CTEs
             return self
                 .execute_complex_cte_query(db, select, query, cte_results)
@@ -12189,8 +12285,8 @@ impl QueryExecutor {
                 .unwrap_or_else(String::new);
 
             if let Some(cte_result) = cte_results.get(&table_name) {
-                eprintln!(
-                    "DEBUG: Found CTE '{}' with {} columns: {:?}",
+                trace!(
+                    "Found CTE '{}' with {} columns: {:?}",
                     table_name,
                     cte_result.columns.len(),
                     cte_result.columns
@@ -12224,7 +12320,7 @@ impl QueryExecutor {
                 if !matches!(select.group_by, GroupByExpr::Expressions(ref exprs, _) if exprs.is_empty())
                 {
                     // Handle GROUP BY with CTEs
-                    eprintln!("DEBUG: Detected GROUP BY in CTE query");
+                    trace!("Detected GROUP BY in CTE query");
                     let mut combined_context = CteExecutionContext::new(db, cte_results);
                     return self
                         .execute_cte_aggregate_query(&mut combined_context, select, query)
@@ -12512,8 +12608,8 @@ impl QueryExecutor {
             let table_data = self
                 .get_table_data_from_context(context, &select.from[0].relation)
                 .await?;
-            eprintln!(
-                "DEBUG execute_cte_complex_select: table_data.columns = {:?}",
+            trace!(
+                "execute_cte_complex_select: table_data.columns = {:?}",
                 table_data.columns
             );
             return self
@@ -14074,15 +14170,7 @@ impl QueryExecutor {
                 }
             }
             Expr::Value(sqlparser::ast::Value::Number(n, _)) => {
-                if let Ok(i) = n.parse::<i64>() {
-                    Ok(Value::Integer(i))
-                } else if let Ok(f) = n.parse::<f64>() {
-                    Ok(Value::Double(f))
-                } else {
-                    Err(YamlBaseError::Database {
-                        message: format!("Unable to parse number: {}", n),
-                    })
-                }
+                self.parse_numeric_value_safely(n)
             }
             Expr::Value(sqlparser::ast::Value::SingleQuotedString(s)) => Ok(Value::Text(s.clone())),
             _ => Err(YamlBaseError::NotImplemented(format!(
