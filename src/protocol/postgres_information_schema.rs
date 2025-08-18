@@ -1,6 +1,7 @@
-use crate::database::Value;
+use crate::database::{Storage, Value};
 use crate::sql::executor::QueryResult;
 use crate::yaml::schema::SqlType;
+use std::sync::Arc;
 
 /// PostgreSQL information_schema implementation
 /// Provides standard SQL information schema views that many ORMs and tools rely on
@@ -81,7 +82,7 @@ pub struct InformationSchemaSchema {
 }
 
 impl PostgresInformationSchema {
-    pub fn new() -> Self {
+    pub fn new(_storage: Arc<Storage>) -> Self {
         let mut schema = Self {
             tables: Vec::new(),
             columns: Vec::new(),
@@ -536,10 +537,223 @@ impl PostgresInformationSchema {
         }
         None
     }
-}
 
-impl Default for PostgresInformationSchema {
-    fn default() -> Self {
-        Self::new()
+    pub fn query_table_constraints(&self) -> QueryResult {
+        let columns = vec![
+            "constraint_catalog".to_string(),
+            "constraint_schema".to_string(),
+            "constraint_name".to_string(),
+            "table_catalog".to_string(),
+            "table_schema".to_string(),
+            "table_name".to_string(),
+            "constraint_type".to_string(),
+            "is_deferrable".to_string(),
+            "initially_deferred".to_string(),
+            "enforced".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text, SqlType::Text,
+        ];
+
+        let mut rows = Vec::new();
+        
+        // Add primary key constraints for each table
+        for table in &self.tables {
+            if table.table_schema == "public" {
+                rows.push(vec![
+                    Value::Text("postgres".to_string()),
+                    Value::Text("public".to_string()),
+                    Value::Text(format!("{}_pkey", table.table_name)),
+                    Value::Text("postgres".to_string()),
+                    Value::Text("public".to_string()),
+                    Value::Text(table.table_name.clone()),
+                    Value::Text("PRIMARY KEY".to_string()),
+                    Value::Text("NO".to_string()),
+                    Value::Text("NO".to_string()),
+                    Value::Text("YES".to_string()),
+                ]);
+            }
+        }
+
+        QueryResult { columns, column_types, rows }
+    }
+
+    pub fn query_key_column_usage(&self) -> QueryResult {
+        let columns = vec![
+            "constraint_catalog".to_string(),
+            "constraint_schema".to_string(),
+            "constraint_name".to_string(),
+            "table_catalog".to_string(),
+            "table_schema".to_string(),
+            "table_name".to_string(),
+            "column_name".to_string(),
+            "ordinal_position".to_string(),
+            "position_in_unique_constraint".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Integer,
+            SqlType::Integer,
+        ];
+
+        let mut rows = Vec::new();
+        
+        // Add key columns for primary keys
+        for table in &self.tables {
+            if table.table_schema == "public" {
+                // Find primary key columns for this table
+                let pk_columns: Vec<&InformationSchemaColumn> = self.columns.iter()
+                    .filter(|col| col.table_name == table.table_name && col.is_nullable == "NO")
+                    .collect();
+                
+                for (idx, col) in pk_columns.iter().enumerate() {
+                    rows.push(vec![
+                        Value::Text("postgres".to_string()),
+                        Value::Text("public".to_string()),
+                        Value::Text(format!("{}_pkey", table.table_name)),
+                        Value::Text("postgres".to_string()),
+                        Value::Text("public".to_string()),
+                        Value::Text(table.table_name.clone()),
+                        Value::Text(col.column_name.clone()),
+                        Value::Integer((idx + 1) as i64),
+                        Value::Null,
+                    ]);
+                }
+            }
+        }
+
+        QueryResult { columns, column_types, rows }
+    }
+
+    pub fn query_referential_constraints(&self) -> QueryResult {
+        let columns = vec![
+            "constraint_catalog".to_string(),
+            "constraint_schema".to_string(),
+            "constraint_name".to_string(),
+            "unique_constraint_catalog".to_string(),
+            "unique_constraint_schema".to_string(),
+            "unique_constraint_name".to_string(),
+            "match_option".to_string(),
+            "update_rule".to_string(),
+            "delete_rule".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text,
+        ];
+
+        // Return empty - no foreign keys defined in YAML yet
+        QueryResult { columns, column_types, rows: vec![] }
+    }
+
+    pub fn query_check_constraints(&self) -> QueryResult {
+        let columns = vec![
+            "constraint_catalog".to_string(),
+            "constraint_schema".to_string(),
+            "constraint_name".to_string(),
+            "check_clause".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+        ];
+
+        // Return empty - no check constraints defined
+        QueryResult { columns, column_types, rows: vec![] }
+    }
+
+    pub fn query_routines(&self) -> QueryResult {
+        let columns = vec![
+            "routine_catalog".to_string(),
+            "routine_schema".to_string(),
+            "routine_name".to_string(),
+            "routine_type".to_string(),
+            "data_type".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text,
+        ];
+
+        // Return empty - no routines in a mock database
+        QueryResult { columns, column_types, rows: vec![] }
+    }
+
+    pub fn query_parameters(&self) -> QueryResult {
+        let columns = vec![
+            "specific_catalog".to_string(),
+            "specific_schema".to_string(),
+            "specific_name".to_string(),
+            "ordinal_position".to_string(),
+            "parameter_mode".to_string(),
+            "parameter_name".to_string(),
+            "data_type".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Integer,
+            SqlType::Text, SqlType::Text, SqlType::Text,
+        ];
+
+        // Return empty - no function parameters
+        QueryResult { columns, column_types, rows: vec![] }
+    }
+
+    pub fn query_views(&self) -> QueryResult {
+        let columns = vec![
+            "table_catalog".to_string(),
+            "table_schema".to_string(),
+            "table_name".to_string(),
+            "view_definition".to_string(),
+            "check_option".to_string(),
+            "is_updatable".to_string(),
+            "is_insertable_into".to_string(),
+            "is_trigger_updatable".to_string(),
+            "is_trigger_deletable".to_string(),
+            "is_trigger_insertable_into".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text, SqlType::Text,
+        ];
+
+        // Return empty - no views defined
+        QueryResult { columns, column_types, rows: vec![] }
+    }
+
+    pub fn query_sequences(&self) -> QueryResult {
+        let columns = vec![
+            "sequence_catalog".to_string(),
+            "sequence_schema".to_string(),
+            "sequence_name".to_string(),
+            "data_type".to_string(),
+            "numeric_precision".to_string(),
+            "numeric_precision_radix".to_string(),
+            "numeric_scale".to_string(),
+            "start_value".to_string(),
+            "minimum_value".to_string(),
+            "maximum_value".to_string(),
+            "increment".to_string(),
+            "cycle_option".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Integer, SqlType::Integer, SqlType::Integer, SqlType::Text,
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+        ];
+
+        // Return empty - no sequences in a mock database
+        QueryResult { columns, column_types, rows: vec![] }
     }
 }
+

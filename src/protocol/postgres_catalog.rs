@@ -1,6 +1,7 @@
-use crate::database::Value;
+use crate::database::{Storage, Value};
 use crate::sql::executor::QueryResult;
 use crate::yaml::schema::SqlType;
+use std::sync::Arc;
 
 /// PostgreSQL system catalog implementation
 /// Provides essential pg_catalog tables that PostgreSQL clients expect
@@ -140,7 +141,7 @@ pub struct PgDatabase {
 }
 
 impl PostgresCatalog {
-    pub fn new() -> Self {
+    pub fn new(_storage: Arc<Storage>) -> Self {
         let mut catalog = Self {
             pg_type: Vec::new(),
             pg_class: Vec::new(),
@@ -749,6 +750,484 @@ impl PostgresCatalog {
         }
     }
 
+    pub fn query_pg_proc(&self) -> QueryResult {
+        let columns = vec![
+            "oid".to_string(),
+            "proname".to_string(),
+            "pronamespace".to_string(),
+            "proowner".to_string(),
+            "prolang".to_string(),
+            "procost".to_string(),
+            "prorows".to_string(),
+            "provariadic".to_string(),
+            "prosupport".to_string(),
+            "prokind".to_string(),
+            "prosecdef".to_string(),
+            "proleakproof".to_string(),
+            "proisstrict".to_string(),
+            "proretset".to_string(),
+            "provolatile".to_string(),
+            "proparallel".to_string(),
+            "pronargs".to_string(),
+            "pronargdefaults".to_string(),
+            "prorettype".to_string(),
+            "proargtypes".to_string(),
+            "proallargtypes".to_string(),
+            "proargmodes".to_string(),
+            "proargnames".to_string(),
+            "prosrc".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Integer, SqlType::Text, SqlType::Integer, SqlType::Integer,
+            SqlType::Integer, SqlType::Float, SqlType::Float, SqlType::Integer,
+            SqlType::Text, SqlType::Char(1), SqlType::Boolean, SqlType::Boolean,
+            SqlType::Boolean, SqlType::Boolean, SqlType::Char(1), SqlType::Char(1),
+            SqlType::Integer, SqlType::Integer, SqlType::Integer, SqlType::Text,
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+        ];
+
+        // Add some essential built-in functions that clients expect
+        let rows = vec![
+            // version() function
+            vec![
+                Value::Integer(89),
+                Value::Text("version".to_string()),
+                Value::Integer(11), // pg_catalog namespace
+                Value::Integer(10),
+                Value::Integer(12), // internal language
+                Value::Float(1.0),
+                Value::Float(0.0),
+                Value::Integer(0),
+                Value::Text("-".to_string()),
+                Value::Text("f".to_string()),
+                Value::Boolean(false),
+                Value::Boolean(false),
+                Value::Boolean(true),
+                Value::Boolean(false),
+                Value::Text("s".to_string()),
+                Value::Text("s".to_string()),
+                Value::Integer(0),
+                Value::Integer(0),
+                Value::Integer(25), // text type
+                Value::Text("".to_string()),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Text("version".to_string()),
+            ],
+            // current_database() function
+            vec![
+                Value::Integer(861),
+                Value::Text("current_database".to_string()),
+                Value::Integer(11),
+                Value::Integer(10),
+                Value::Integer(12),
+                Value::Float(1.0),
+                Value::Float(0.0),
+                Value::Integer(0),
+                Value::Text("-".to_string()),
+                Value::Text("f".to_string()),
+                Value::Boolean(false),
+                Value::Boolean(false),
+                Value::Boolean(true),
+                Value::Boolean(false),
+                Value::Text("s".to_string()),
+                Value::Text("s".to_string()),
+                Value::Integer(0),
+                Value::Integer(0),
+                Value::Integer(19), // name type
+                Value::Text("".to_string()),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Text("current_database".to_string()),
+            ],
+        ];
+
+        QueryResult { columns, column_types, rows }
+    }
+
+    pub fn query_pg_index(&self) -> QueryResult {
+        let columns = vec![
+            "indexrelid".to_string(),
+            "indrelid".to_string(),
+            "indnatts".to_string(),
+            "indnkeyatts".to_string(),
+            "indisunique".to_string(),
+            "indisprimary".to_string(),
+            "indisexclusion".to_string(),
+            "indimmediate".to_string(),
+            "indisclustered".to_string(),
+            "indisvalid".to_string(),
+            "indcheckxmin".to_string(),
+            "indisready".to_string(),
+            "indislive".to_string(),
+            "indisreplident".to_string(),
+            "indkey".to_string(),
+            "indcollation".to_string(),
+            "indclass".to_string(),
+            "indoption".to_string(),
+            "indexprs".to_string(),
+            "indpred".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Integer, SqlType::Integer, SqlType::Integer, SqlType::Integer,
+            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean, SqlType::Boolean,
+            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean, SqlType::Boolean,
+            SqlType::Boolean, SqlType::Boolean, SqlType::Text, SqlType::Text,
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+        ];
+
+        let mut rows = Vec::new();
+        
+        // Create indexes for primary keys
+        for pg_class in &self.pg_class {
+            if pg_class.relkind == 'r' { // regular table
+                // Check if this table has a primary key
+                let pk_attrs: Vec<i16> = self.pg_attribute.iter()
+                    .filter(|attr| attr.attrelid == pg_class.oid && attr.attnotnull)
+                    .map(|attr| attr.attnum)
+                    .collect();
+                
+                if !pk_attrs.is_empty() {
+                    let index_oid = pg_class.oid + 10000; // Generate index OID
+                    rows.push(vec![
+                        Value::Integer(index_oid as i64),
+                        Value::Integer(pg_class.oid as i64),
+                        Value::Integer(pk_attrs.len() as i64),
+                        Value::Integer(pk_attrs.len() as i64),
+                        Value::Boolean(true), // unique
+                        Value::Boolean(true), // primary
+                        Value::Boolean(false),
+                        Value::Boolean(true),
+                        Value::Boolean(false),
+                        Value::Boolean(true),
+                        Value::Boolean(false),
+                        Value::Boolean(true),
+                        Value::Boolean(true),
+                        Value::Boolean(false),
+                        Value::Text(pk_attrs.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" ")),
+                        Value::Text("0".to_string()),
+                        Value::Text("1978".to_string()), // btree opclass
+                        Value::Text("0".to_string()),
+                        Value::Null,
+                        Value::Null,
+                    ]);
+                }
+            }
+        }
+
+        QueryResult { columns, column_types, rows }
+    }
+
+    pub fn query_pg_constraint(&self) -> QueryResult {
+        let columns = vec![
+            "oid".to_string(),
+            "conname".to_string(),
+            "connamespace".to_string(),
+            "contype".to_string(),
+            "condeferrable".to_string(),
+            "condeferred".to_string(),
+            "convalidated".to_string(),
+            "conrelid".to_string(),
+            "contypid".to_string(),
+            "conindid".to_string(),
+            "conparentid".to_string(),
+            "confrelid".to_string(),
+            "confupdtype".to_string(),
+            "confdeltype".to_string(),
+            "confmatchtype".to_string(),
+            "conislocal".to_string(),
+            "coninhcount".to_string(),
+            "connoinherit".to_string(),
+            "conkey".to_string(),
+            "confkey".to_string(),
+            "conpfeqop".to_string(),
+            "conppeqop".to_string(),
+            "conffeqop".to_string(),
+            "conexclop".to_string(),
+            "conbin".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Integer, SqlType::Text, SqlType::Integer, SqlType::Char(1),
+            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean, SqlType::Integer,
+            SqlType::Integer, SqlType::Integer, SqlType::Integer, SqlType::Integer,
+            SqlType::Char(1), SqlType::Char(1), SqlType::Char(1), SqlType::Boolean,
+            SqlType::Integer, SqlType::Boolean, SqlType::Text, SqlType::Text,
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+        ];
+
+        let mut rows = Vec::new();
+        let mut constraint_oid = 20000u32;
+        
+        // Generate primary key constraints
+        for pg_class in &self.pg_class {
+            if pg_class.relkind == 'r' {
+                let pk_attrs: Vec<i16> = self.pg_attribute.iter()
+                    .filter(|attr| attr.attrelid == pg_class.oid && attr.attnotnull)
+                    .map(|attr| attr.attnum)
+                    .collect();
+                
+                if !pk_attrs.is_empty() {
+                    rows.push(vec![
+                        Value::Integer(constraint_oid as i64),
+                        Value::Text(format!("{}_pkey", pg_class.relname)),
+                        Value::Integer(pg_class.relnamespace as i64),
+                        Value::Text("p".to_string()), // primary key
+                        Value::Boolean(false),
+                        Value::Boolean(false),
+                        Value::Boolean(true),
+                        Value::Integer(pg_class.oid as i64),
+                        Value::Integer(0),
+                        Value::Integer((pg_class.oid + 10000) as i64), // index oid
+                        Value::Integer(0),
+                        Value::Integer(0),
+                        Value::Text(" ".to_string()),
+                        Value::Text(" ".to_string()),
+                        Value::Text(" ".to_string()),
+                        Value::Boolean(true),
+                        Value::Integer(0),
+                        Value::Boolean(true),
+                        Value::Text(format!("{{{}}}", pk_attrs.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(","))),
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                    ]);
+                    constraint_oid += 1;
+                }
+            }
+        }
+
+        QueryResult { columns, column_types, rows }
+    }
+
+    pub fn query_pg_settings(&self) -> QueryResult {
+        let columns = vec![
+            "name".to_string(),
+            "setting".to_string(),
+            "unit".to_string(),
+            "category".to_string(),
+            "short_desc".to_string(),
+            "context".to_string(),
+            "vartype".to_string(),
+            "source".to_string(),
+            "min_val".to_string(),
+            "max_val".to_string(),
+            "boot_val".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text, SqlType::Text, SqlType::Text,
+        ];
+
+        // Common settings that clients often query
+        let settings = vec![
+            ("server_version", "14.0", "", "Reporting", "Server version", "internal", "string", "default"),
+            ("server_encoding", "UTF8", "", "Client Connection", "Server encoding", "internal", "string", "default"),
+            ("client_encoding", "UTF8", "", "Client Connection", "Client encoding", "user", "string", "default"),
+            ("DateStyle", "ISO, MDY", "", "Client Connection", "Date style", "user", "string", "default"),
+            ("TimeZone", "UTC", "", "Client Connection", "Time zone", "user", "string", "default"),
+            ("search_path", "\"$user\", public", "", "Client Connection", "Schema search path", "user", "string", "default"),
+            ("max_connections", "100", "", "Connections", "Maximum connections", "postmaster", "integer", "default"),
+            ("shared_buffers", "128MB", "MB", "Memory", "Shared buffers", "postmaster", "integer", "default"),
+            ("work_mem", "4MB", "MB", "Memory", "Work memory", "user", "integer", "default"),
+        ];
+
+        let rows = settings.into_iter().map(|(name, setting, unit, category, desc, context, vartype, source)| {
+            vec![
+                Value::Text(name.to_string()),
+                Value::Text(setting.to_string()),
+                Value::Text(unit.to_string()),
+                Value::Text(category.to_string()),
+                Value::Text(desc.to_string()),
+                Value::Text(context.to_string()),
+                Value::Text(vartype.to_string()),
+                Value::Text(source.to_string()),
+                Value::Null,
+                Value::Null,
+                Value::Text(setting.to_string()),
+            ]
+        }).collect();
+
+        QueryResult { columns, column_types, rows }
+    }
+
+    pub fn query_pg_description(&self) -> QueryResult {
+        let columns = vec![
+            "objoid".to_string(),
+            "classoid".to_string(),
+            "objsubid".to_string(),
+            "description".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Integer, SqlType::Integer, SqlType::Integer, SqlType::Text,
+        ];
+
+        // Return empty for now - tables don't have descriptions
+        QueryResult { columns, column_types, rows: vec![] }
+    }
+
+    pub fn query_pg_roles(&self) -> QueryResult {
+        let columns = vec![
+            "oid".to_string(),
+            "rolname".to_string(),
+            "rolsuper".to_string(),
+            "rolinherit".to_string(),
+            "rolcreaterole".to_string(),
+            "rolcreatedb".to_string(),
+            "rolcanlogin".to_string(),
+            "rolreplication".to_string(),
+            "rolconnlimit".to_string(),
+            "rolpassword".to_string(),
+            "rolvaliduntil".to_string(),
+            "rolbypassrls".to_string(),
+            "rolconfig".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Integer, SqlType::Text, SqlType::Boolean, SqlType::Boolean,
+            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean, SqlType::Boolean,
+            SqlType::Integer, SqlType::Text, SqlType::Timestamp, SqlType::Boolean,
+            SqlType::Text,
+        ];
+
+        // Mock a single postgres superuser
+        let rows = vec![
+            vec![
+                Value::Integer(10),
+                Value::Text("postgres".to_string()),
+                Value::Boolean(true),
+                Value::Boolean(true),
+                Value::Boolean(true),
+                Value::Boolean(true),
+                Value::Boolean(true),
+                Value::Boolean(false),
+                Value::Integer(-1),
+                Value::Text("********".to_string()),
+                Value::Null,
+                Value::Boolean(true),
+                Value::Null,
+            ]
+        ];
+
+        QueryResult { columns, column_types, rows }
+    }
+
+    // Stub implementations for other catalog tables
+    pub fn query_pg_am(&self) -> QueryResult {
+        QueryResult {
+            columns: vec!["oid".to_string(), "amname".to_string(), "amtype".to_string()],
+            column_types: vec![SqlType::Integer, SqlType::Text, SqlType::Char(1)],
+            rows: vec![
+                vec![Value::Integer(403), Value::Text("btree".to_string()), Value::Text("i".to_string())],
+                vec![Value::Integer(405), Value::Text("hash".to_string()), Value::Text("i".to_string())],
+            ],
+        }
+    }
+
+    pub fn query_pg_operator(&self) -> QueryResult {
+        QueryResult {
+            columns: vec!["oid".to_string(), "oprname".to_string(), "oprnamespace".to_string()],
+            column_types: vec![SqlType::Integer, SqlType::Text, SqlType::Integer],
+            rows: vec![],
+        }
+    }
+
+    pub fn query_pg_cast(&self) -> QueryResult {
+        QueryResult {
+            columns: vec!["oid".to_string(), "castsource".to_string(), "casttarget".to_string()],
+            column_types: vec![SqlType::Integer, SqlType::Integer, SqlType::Integer],
+            rows: vec![],
+        }
+    }
+
+    pub fn query_pg_enum(&self) -> QueryResult {
+        QueryResult {
+            columns: vec!["oid".to_string(), "enumtypid".to_string(), "enumsortorder".to_string(), "enumlabel".to_string()],
+            column_types: vec![SqlType::Integer, SqlType::Integer, SqlType::Float, SqlType::Text],
+            rows: vec![],
+        }
+    }
+
+    pub fn query_pg_range(&self) -> QueryResult {
+        QueryResult {
+            columns: vec!["rngtypid".to_string(), "rngsubtype".to_string()],
+            column_types: vec![SqlType::Integer, SqlType::Integer],
+            rows: vec![],
+        }
+    }
+
+    pub fn query_pg_trigger(&self) -> QueryResult {
+        QueryResult {
+            columns: vec!["oid".to_string(), "tgrelid".to_string(), "tgname".to_string()],
+            column_types: vec![SqlType::Integer, SqlType::Integer, SqlType::Text],
+            rows: vec![],
+        }
+    }
+
+    pub fn query_pg_depend(&self) -> QueryResult {
+        QueryResult {
+            columns: vec!["classid".to_string(), "objid".to_string(), "objsubid".to_string()],
+            column_types: vec![SqlType::Integer, SqlType::Integer, SqlType::Integer],
+            rows: vec![],
+        }
+    }
+
+    pub fn query_pg_aggregate(&self) -> QueryResult {
+        QueryResult {
+            columns: vec!["aggfnoid".to_string(), "aggkind".to_string()],
+            column_types: vec![SqlType::Integer, SqlType::Char(1)],
+            rows: vec![],
+        }
+    }
+
+    pub fn query_pg_sequence(&self) -> QueryResult {
+        QueryResult {
+            columns: vec!["seqrelid".to_string(), "seqtypid".to_string()],
+            column_types: vec![SqlType::Integer, SqlType::Integer],
+            rows: vec![],
+        }
+    }
+
+    pub fn query_pg_stat_user_tables(&self) -> QueryResult {
+        let columns = vec![
+            "relid".to_string(),
+            "schemaname".to_string(),
+            "relname".to_string(),
+            "n_tup_ins".to_string(),
+            "n_tup_upd".to_string(),
+            "n_tup_del".to_string(),
+        ];
+
+        let column_types = vec![
+            SqlType::Integer, SqlType::Text, SqlType::Text,
+            SqlType::BigInt, SqlType::BigInt, SqlType::BigInt,
+        ];
+
+        let rows = self.pg_class.iter()
+            .filter(|c| c.relkind == 'r' && c.relnamespace == 2200) // public schema tables
+            .map(|c| vec![
+                Value::Integer(c.oid as i64),
+                Value::Text("public".to_string()),
+                Value::Text(c.relname.clone()),
+                Value::Integer(0),
+                Value::Integer(0),
+                Value::Integer(0),
+            ])
+            .collect();
+
+        QueryResult { columns, column_types, rows }
+    }
+
     fn sql_type_to_oid(&self, sql_type: &SqlType) -> u32 {
         match sql_type {
             SqlType::Boolean => 16,
@@ -804,11 +1283,5 @@ impl PostgresCatalog {
             23 | 26 | 700 | 1082 | 1083 => 'i', // int4, oid, float4, date, time - int alignment
             _ => 'i',                           // default to int alignment
         }
-    }
-}
-
-impl Default for PostgresCatalog {
-    fn default() -> Self {
-        Self::new()
     }
 }

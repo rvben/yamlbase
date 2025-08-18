@@ -8,6 +8,7 @@ use tracing::{debug, info};
 use crate::YamlBaseError;
 use crate::config::Config;
 use crate::database::{Storage, Value};
+use crate::protocol::catalog_router::CatalogRouter;
 use crate::protocol::postgres_catalog::PostgresCatalog;
 use crate::protocol::postgres_copy::PostgresCopyProtocol;
 use crate::protocol::postgres_extended::ExtendedProtocol;
@@ -23,6 +24,7 @@ pub struct PostgresProtocol {
     extended_protocol: ExtendedProtocol,
     catalog: PostgresCatalog,
     information_schema: PostgresInformationSchema,
+    catalog_router: CatalogRouter,
 }
 
 #[derive(Debug, Default)]
@@ -38,8 +40,8 @@ impl PostgresProtocol {
         let executor = QueryExecutor::new(storage.clone()).await?;
 
         // Initialize catalog and information schema with user tables
-        let mut catalog = PostgresCatalog::new();
-        let mut information_schema = PostgresInformationSchema::new();
+        let mut catalog = PostgresCatalog::new(storage.clone());
+        let mut information_schema = PostgresInformationSchema::new(storage.clone());
 
         // Add user tables to catalog and information schema
         let db_arc = storage.database();
@@ -54,6 +56,8 @@ impl PostgresProtocol {
 
         drop(db);
 
+        let catalog_router = CatalogRouter::new(storage.clone());
+
         Ok(Self {
             config,
             executor,
@@ -61,6 +65,7 @@ impl PostgresProtocol {
             extended_protocol: ExtendedProtocol::new(),
             catalog,
             information_schema,
+            catalog_router,
         })
     }
 
@@ -454,7 +459,14 @@ impl PostgresProtocol {
             return Ok(());
         }
 
-        // Check for catalog queries
+        // Check for catalog queries using the new CatalogRouter
+        if let Some(result) = self.catalog_router.route_query(query)? {
+            self.send_query_result(stream, &result).await?;
+            self.send_ready_for_query(stream).await?;
+            return Ok(());
+        }
+        
+        // Fallback to old catalog query handler for compatibility
         if let Some(result) = self.handle_catalog_query(query).await? {
             self.send_query_result(stream, &result).await?;
             self.send_ready_for_query(stream).await?;
@@ -629,24 +641,24 @@ impl PostgresProtocol {
     ) -> crate::Result<Option<crate::sql::executor::QueryResult>> {
         let query_upper = query.trim().to_uppercase();
 
-        // Handle pg_catalog queries
-        if query_upper.contains("PG_TYPE") {
+        // Handle pg_catalog queries (with or without schema prefix)
+        if query_upper.contains("PG_TYPE") || query_upper.contains("PG_CATALOG.PG_TYPE") {
             return Ok(Some(self.catalog.query_pg_type(Some(query))));
         }
 
-        if query_upper.contains("PG_CLASS") {
+        if query_upper.contains("PG_CLASS") || query_upper.contains("PG_CATALOG.PG_CLASS") {
             return Ok(Some(self.catalog.query_pg_class(Some(query))));
         }
 
-        if query_upper.contains("PG_ATTRIBUTE") {
+        if query_upper.contains("PG_ATTRIBUTE") || query_upper.contains("PG_CATALOG.PG_ATTRIBUTE") {
             return Ok(Some(self.catalog.query_pg_attribute(Some(query))));
         }
 
-        if query_upper.contains("PG_NAMESPACE") {
+        if query_upper.contains("PG_NAMESPACE") || query_upper.contains("PG_CATALOG.PG_NAMESPACE") {
             return Ok(Some(self.catalog.query_pg_namespace()));
         }
 
-        if query_upper.contains("PG_DATABASE") {
+        if query_upper.contains("PG_DATABASE") || query_upper.contains("PG_CATALOG.PG_DATABASE") {
             return Ok(Some(self.catalog.query_pg_database()));
         }
 
@@ -737,6 +749,26 @@ impl PostgresProtocol {
             return Ok(Some(result));
         }
 
+        if query_upper.contains("SHOW TRANSACTION ISOLATION LEVEL")
+            || query_upper.contains("SHOW TRANSACTION_ISOLATION")
+        {
+            let result = crate::sql::executor::QueryResult {
+                columns: vec!["transaction_isolation".to_string()],
+                column_types: vec![SqlType::Text],
+                rows: vec![vec![Value::Text("read committed".to_string())]],
+            };
+            return Ok(Some(result));
+        }
+
+        if query_upper.contains("SHOW STANDARD_CONFORMING_STRINGS") {
+            let result = crate::sql::executor::QueryResult {
+                columns: vec!["standard_conforming_strings".to_string()],
+                column_types: vec![SqlType::Text],
+                rows: vec![vec![Value::Text("on".to_string())]],
+            };
+            return Ok(Some(result));
+        }
+
         if query_upper.contains("SHOW ALL") {
             let result = crate::sql::executor::QueryResult {
                 columns: vec![
@@ -765,6 +797,16 @@ impl PostgresProtocol {
                         Value::Text("DateStyle".to_string()),
                         Value::Text("ISO, MDY".to_string()),
                         Value::Text("Date display style".to_string()),
+                    ],
+                    vec![
+                        Value::Text("transaction_isolation".to_string()),
+                        Value::Text("read committed".to_string()),
+                        Value::Text("Transaction isolation level".to_string()),
+                    ],
+                    vec![
+                        Value::Text("standard_conforming_strings".to_string()),
+                        Value::Text("on".to_string()),
+                        Value::Text("Treat backslashes literally in string literals".to_string()),
                     ],
                 ],
             };
