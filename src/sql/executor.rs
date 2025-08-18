@@ -4910,17 +4910,26 @@ impl QueryExecutor {
     }
 
     fn evaluate_constant_function(&self, func: &Function) -> crate::Result<Value> {
-        let func_name = func
-            .name
-            .0
-            .first()
+        // Handle schema-qualified function names (e.g., pg_catalog.version())
+        let func_parts: Vec<String> = func.name.0.iter()
             .map(|ident| ident.value.to_uppercase())
-            .unwrap_or_default();
+            .collect();
+        
+        let func_name = if func_parts.len() == 2 && func_parts[0] == "PG_CATALOG" {
+            // Schema-qualified pg_catalog function - use the function name only
+            func_parts[1].clone()
+        } else if func_parts.len() == 1 {
+            // Simple function name
+            func_parts[0].clone()
+        } else {
+            // Use the full name for other cases
+            func_parts.join(".")
+        };
 
         match func_name.as_str() {
             "VERSION" => {
-                // MySQL-compatible version string
-                Ok(Value::Text("8.0.35-yamlbase".to_string()))
+                // PostgreSQL-compatible version string
+                Ok(Value::Text("PostgreSQL 14.0 (YamlBase Mock Server)".to_string()))
             }
             "CURRENT_DATE" => {
                 // Return current date as Date value
