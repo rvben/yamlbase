@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 /// PostgreSQL system catalog implementation
 /// Provides essential pg_catalog tables that PostgreSQL clients expect
+#[derive(Clone)]
 pub struct PostgresCatalog {
     pg_type: Vec<PgType>,
     pg_class: Vec<PgClass>,
@@ -1225,6 +1226,89 @@ impl PostgresCatalog {
             ])
             .collect();
 
+        QueryResult { columns, column_types, rows }
+    }
+
+    pub fn query_pg_tables(&self) -> QueryResult {
+        // pg_tables is a view that shows all tables
+        let columns = vec![
+            "schemaname".to_string(),
+            "tablename".to_string(),
+            "tableowner".to_string(),
+            "tablespace".to_string(),
+            "hasindexes".to_string(),
+            "hasrules".to_string(),
+            "hastriggers".to_string(),
+            "rowsecurity".to_string(),
+        ];
+        
+        let column_types = vec![
+            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean, SqlType::Boolean,
+        ];
+        
+        let mut rows = Vec::new();
+        
+        // Add all user tables
+        for class in &self.pg_class {
+            if class.relkind == 'r' && class.relnamespace == 2200 { // 2200 is public schema
+                rows.push(vec![
+                    Value::Text("public".to_string()),
+                    Value::Text(class.relname.clone()),
+                    Value::Text("postgres".to_string()),
+                    Value::Null,
+                    Value::Boolean(class.relhasindex),
+                    Value::Boolean(false),
+                    Value::Boolean(false),
+                    Value::Boolean(false),
+                ]);
+            }
+        }
+        
+        QueryResult { columns, column_types, rows }
+    }
+    
+    pub fn query_pg_statio_user_tables(&self) -> QueryResult {
+        // Statistics about I/O on user tables - used by SQLAlchemy
+        let columns = vec![
+            "relid".to_string(),
+            "schemaname".to_string(),
+            "relname".to_string(),
+            "heap_blks_read".to_string(),
+            "heap_blks_hit".to_string(),
+            "idx_blks_read".to_string(),
+            "idx_blks_hit".to_string(),
+            "toast_blks_read".to_string(),
+            "toast_blks_hit".to_string(),
+            "tidx_blks_read".to_string(),
+            "tidx_blks_hit".to_string(),
+        ];
+        
+        let column_types = vec![
+            SqlType::Integer, SqlType::Text, SqlType::Text,
+            SqlType::BigInt, SqlType::BigInt, SqlType::BigInt, SqlType::BigInt,
+            SqlType::BigInt, SqlType::BigInt, SqlType::BigInt, SqlType::BigInt,
+        ];
+        
+        let mut rows = Vec::new();
+        for class in &self.pg_class {
+            if class.relkind == 'r' {
+                rows.push(vec![
+                    Value::Integer(class.oid as i64),
+                    Value::Text("public".to_string()),
+                    Value::Text(class.relname.clone()),
+                    Value::Integer(0),
+                    Value::Integer(0),
+                    Value::Null,
+                    Value::Null,
+                    Value::Null,
+                    Value::Null,
+                    Value::Null,
+                    Value::Null,
+                ]);
+            }
+        }
+        
         QueryResult { columns, column_types, rows }
     }
 

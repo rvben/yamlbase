@@ -56,7 +56,8 @@ impl PostgresProtocol {
 
         drop(db);
 
-        let catalog_router = CatalogRouter::new(storage.clone());
+        // Create catalog router with the populated catalog and information_schema
+        let catalog_router = CatalogRouter::new(catalog.clone(), information_schema.clone());
 
         Ok(Self {
             config,
@@ -660,6 +661,14 @@ impl PostgresProtocol {
 
         if query_upper.contains("PG_DATABASE") || query_upper.contains("PG_CATALOG.PG_DATABASE") {
             return Ok(Some(self.catalog.query_pg_database()));
+        }
+
+        if query_upper.contains("PG_TABLES") || query_upper.contains("PG_CATALOG.PG_TABLES") {
+            return Ok(Some(self.catalog.query_pg_tables()));
+        }
+
+        if query_upper.contains("PG_STATIO_USER_TABLES") || query_upper.contains("PG_CATALOG.PG_STATIO_USER_TABLES") {
+            return Ok(Some(self.catalog.query_pg_statio_user_tables()));
         }
 
         // Handle information_schema queries

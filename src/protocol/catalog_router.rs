@@ -1,10 +1,9 @@
-use crate::database::{Storage, Value};
+use crate::database::Value;
 use crate::sql::executor::QueryResult;
 use crate::YamlBaseError;
-use sqlparser::ast::{Expr, Select, SelectItem, SetExpr, Statement, TableFactor};
+use sqlparser::ast::{Expr, OrderByExpr, Select, SelectItem, SetExpr, Statement, TableFactor};
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
-use std::sync::Arc;
 
 use super::postgres_catalog::PostgresCatalog;
 use super::postgres_information_schema::PostgresInformationSchema;
@@ -33,18 +32,13 @@ impl CatalogSchema {
 pub struct CatalogRouter {
     pg_catalog: PostgresCatalog,
     information_schema: PostgresInformationSchema,
-    _storage: Arc<Storage>,
 }
 
 impl CatalogRouter {
-    pub fn new(storage: Arc<Storage>) -> Self {
-        let pg_catalog = PostgresCatalog::new(storage.clone());
-        let information_schema = PostgresInformationSchema::new(storage.clone());
-        
+    pub fn new(pg_catalog: PostgresCatalog, information_schema: PostgresInformationSchema) -> Self {
         Self {
             pg_catalog,
             information_schema,
-            _storage: storage,
         }
     }
 
@@ -63,14 +57,18 @@ impl CatalogRouter {
         let statement = &statements[0];
         if let Statement::Query(query) = statement {
             if let SetExpr::Select(select) = &*query.body {
-                return self.handle_select(select, query.limit.as_ref());
+                let order_by_exprs = query.order_by.iter()
+                    .flat_map(|ob| ob.exprs.iter())
+                    .cloned()
+                    .collect::<Vec<_>>();
+                return self.handle_select(select, query.limit.as_ref(), &order_by_exprs);
             }
         }
 
         Ok(None)
     }
 
-    fn handle_select(&self, select: &Select, limit: Option<&Expr>) -> crate::Result<Option<QueryResult>> {
+    fn handle_select(&self, select: &Select, limit: Option<&Expr>, order_by: &[OrderByExpr]) -> crate::Result<Option<QueryResult>> {
         // Extract table information from FROM clause
         for table_with_joins in &select.from {
             if let Some((schema, table)) = Self::extract_schema_table(&table_with_joins.relation) {
@@ -81,7 +79,8 @@ impl CatalogRouter {
                             &table,
                             &select.projection,
                             select.selection.as_ref(),
-                            limit
+                            limit,
+                            order_by
                         );
                     }
                     CatalogSchema::InformationSchema => {
@@ -89,7 +88,8 @@ impl CatalogRouter {
                             &table,
                             &select.projection,
                             select.selection.as_ref(),
-                            limit
+                            limit,
+                            order_by
                         );
                     }
                     _ => {
@@ -135,6 +135,7 @@ impl CatalogRouter {
         projection: &[SelectItem],
         where_clause: Option<&Expr>,
         limit: Option<&Expr>,
+        order_by: &[OrderByExpr],
     ) -> crate::Result<Option<QueryResult>> {
         let table_lower = table.to_lowercase();
         
@@ -161,6 +162,8 @@ impl CatalogRouter {
             "pg_aggregate" => self.pg_catalog.query_pg_aggregate(),
             "pg_sequence" => self.pg_catalog.query_pg_sequence(),
             "pg_stat_user_tables" => self.pg_catalog.query_pg_stat_user_tables(),
+            "pg_tables" => self.pg_catalog.query_pg_tables(),
+            "pg_statio_user_tables" => self.pg_catalog.query_pg_statio_user_tables(),
             _ => return Ok(None),
         };
 
@@ -171,6 +174,11 @@ impl CatalogRouter {
 
         // Apply projection (column selection)
         result = self.apply_projection(result, projection)?;
+
+        // Apply ORDER BY
+        if !order_by.is_empty() {
+            result = self.apply_order_by(result, order_by)?;
+        }
 
         // Apply LIMIT
         if let Some(limit_expr) = limit {
@@ -186,6 +194,7 @@ impl CatalogRouter {
         projection: &[SelectItem],
         where_clause: Option<&Expr>,
         limit: Option<&Expr>,
+        order_by: &[OrderByExpr],
     ) -> crate::Result<Option<QueryResult>> {
         let table_lower = table.to_lowercase();
         
@@ -212,6 +221,11 @@ impl CatalogRouter {
 
         // Apply projection
         result = self.apply_projection(result, projection)?;
+
+        // Apply ORDER BY
+        if !order_by.is_empty() {
+            result = self.apply_order_by(result, order_by)?;
+        }
 
         // Apply LIMIT
         if let Some(limit_expr) = limit {
@@ -245,8 +259,8 @@ impl CatalogRouter {
             Expr::IsNotNull(expr) => {
                 self.evaluate_is_null(row, expr, columns, true)
             }
-            Expr::Like { expr, pattern, .. } => {
-                self.evaluate_like(row, expr, pattern, columns)
+            Expr::Like { expr, pattern, negated, .. } => {
+                self.evaluate_like(row, expr, pattern, columns, *negated)
             }
             _ => true, // Unknown expressions pass through
         }
@@ -306,7 +320,7 @@ impl CatalogRouter {
         if is_not { !is_null } else { is_null }
     }
 
-    fn evaluate_like(&self, row: &[Value], expr: &Expr, pattern: &Expr, columns: &[String]) -> bool {
+    fn evaluate_like(&self, row: &[Value], expr: &Expr, pattern: &Expr, columns: &[String], negated: bool) -> bool {
         let val = self.get_expr_value(row, expr, columns);
         let pat = self.get_expr_value(row, pattern, columns);
 
@@ -314,9 +328,15 @@ impl CatalogRouter {
             (Some(Value::Text(s)), Some(Value::Text(p))) => {
                 // Simple LIKE implementation (convert % to .* for regex)
                 let regex_pattern = p.replace('%', ".*").replace('_', ".");
-                regex::Regex::new(&format!("^{}$", regex_pattern))
+                let matches = regex::Regex::new(&format!("^{}$", regex_pattern))
                     .map(|re| re.is_match(&s))
-                    .unwrap_or(false)
+                    .unwrap_or(false);
+                
+                if negated {
+                    !matches
+                } else {
+                    matches
+                }
             }
             _ => false,
         }
@@ -326,6 +346,13 @@ impl CatalogRouter {
         match expr {
             Expr::Identifier(ident) => {
                 let col_name = ident.value.to_lowercase();
+                columns.iter().position(|c| c.to_lowercase() == col_name)
+                    .and_then(|idx| row.get(idx).cloned())
+            }
+            Expr::CompoundIdentifier(parts) => {
+                // Handle compound identifiers like pg_catalog.pg_namespace.nspname
+                // Use the last part as the column name
+                let col_name = parts.last().map(|i| i.value.to_lowercase()).unwrap_or_default();
                 columns.iter().position(|c| c.to_lowercase() == col_name)
                     .and_then(|idx| row.get(idx).cloned())
             }
@@ -384,8 +411,27 @@ impl CatalogRouter {
                         selected_types.push(result.column_types[idx].clone());
                     }
                 }
+                SelectItem::UnnamedExpr(Expr::CompoundIdentifier(parts)) => {
+                    // Handle compound identifiers like pg_catalog.pg_namespace.nspname
+                    // Use the last part as the column name
+                    let col_name = parts.last().map(|i| i.value.to_lowercase()).unwrap_or_default();
+                    if let Some(idx) = result.columns.iter().position(|c| c.to_lowercase() == col_name) {
+                        selected_columns.push(result.columns[idx].clone());
+                        selected_indices.push(idx);
+                        selected_types.push(result.column_types[idx].clone());
+                    }
+                }
                 SelectItem::ExprWithAlias { expr: Expr::Identifier(ident), alias } => {
                     let col_name = ident.value.to_lowercase();
+                    if let Some(idx) = result.columns.iter().position(|c| c.to_lowercase() == col_name) {
+                        selected_columns.push(alias.value.clone());
+                        selected_indices.push(idx);
+                        selected_types.push(result.column_types[idx].clone());
+                    }
+                }
+                SelectItem::ExprWithAlias { expr: Expr::CompoundIdentifier(parts), alias } => {
+                    // Handle compound identifiers with alias
+                    let col_name = parts.last().map(|i| i.value.to_lowercase()).unwrap_or_default();
                     if let Some(idx) = result.columns.iter().position(|c| c.to_lowercase() == col_name) {
                         selected_columns.push(alias.value.clone());
                         selected_indices.push(idx);
@@ -427,6 +473,63 @@ impl CatalogRouter {
                 result.rows.truncate(limit);
             }
         }
+        Ok(result)
+    }
+
+    fn apply_order_by(&self, mut result: QueryResult, order_by: &[OrderByExpr]) -> crate::Result<QueryResult> {
+        // Sort rows based on ORDER BY expressions
+        for order_expr in order_by.iter().rev() {
+            // We process in reverse order to handle multiple columns correctly
+            if let Expr::Identifier(ident) = &order_expr.expr {
+                let col_name = ident.value.to_lowercase();
+                if let Some(col_idx) = result.columns.iter().position(|c| c.to_lowercase() == col_name) {
+                    let ascending = order_expr.asc.unwrap_or(true);
+                    
+                    result.rows.sort_by(|a, b| {
+                        let a_val = a.get(col_idx);
+                        let b_val = b.get(col_idx);
+                        
+                        let ordering = match (a_val, b_val) {
+                            (Some(av), Some(bv)) => self.compare_values(av, bv).unwrap_or(std::cmp::Ordering::Equal),
+                            (Some(_), None) => std::cmp::Ordering::Less,
+                            (None, Some(_)) => std::cmp::Ordering::Greater,
+                            (None, None) => std::cmp::Ordering::Equal,
+                        };
+                        
+                        if ascending {
+                            ordering
+                        } else {
+                            ordering.reverse()
+                        }
+                    });
+                }
+            } else if let Expr::CompoundIdentifier(parts) = &order_expr.expr {
+                // Handle compound identifiers like pg_catalog.pg_namespace.nspname
+                let col_name = parts.last().map(|i| i.value.to_lowercase()).unwrap_or_default();
+                if let Some(col_idx) = result.columns.iter().position(|c| c.to_lowercase() == col_name) {
+                    let ascending = order_expr.asc.unwrap_or(true);
+                    
+                    result.rows.sort_by(|a, b| {
+                        let a_val = a.get(col_idx);
+                        let b_val = b.get(col_idx);
+                        
+                        let ordering = match (a_val, b_val) {
+                            (Some(av), Some(bv)) => self.compare_values(av, bv).unwrap_or(std::cmp::Ordering::Equal),
+                            (Some(_), None) => std::cmp::Ordering::Less,
+                            (None, Some(_)) => std::cmp::Ordering::Greater,
+                            (None, None) => std::cmp::Ordering::Equal,
+                        };
+                        
+                        if ascending {
+                            ordering
+                        } else {
+                            ordering.reverse()
+                        }
+                    });
+                }
+            }
+        }
+        
         Ok(result)
     }
 }
