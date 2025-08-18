@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 /// PostgreSQL information_schema implementation
 /// Provides standard SQL information schema views that many ORMs and tools rely on
+#[derive(Clone)]
 pub struct PostgresInformationSchema {
     tables: Vec<InformationSchemaTable>,
     columns: Vec<InformationSchemaColumn>,

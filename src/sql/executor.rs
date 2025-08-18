@@ -4931,6 +4931,11 @@ impl QueryExecutor {
                 // PostgreSQL-compatible version string
                 Ok(Value::Text("PostgreSQL 14.0 (YamlBase Mock Server)".to_string()))
             }
+            "PG_TABLE_IS_VISIBLE" => {
+                // pg_table_is_visible(oid) - returns true if table is in search path
+                // For simplicity, we always return true
+                Ok(Value::Boolean(true))
+            }
             "CURRENT_DATE" => {
                 // Return current date as Date value
                 let today = chrono::Local::now().date_naive();
