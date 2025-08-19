@@ -14,6 +14,7 @@ use crate::protocol::postgres_copy::PostgresCopyProtocol;
 use crate::protocol::postgres_extended::ExtendedProtocol;
 use crate::protocol::postgres_functions::PostgresFunctionProtocol;
 use crate::protocol::postgres_information_schema::PostgresInformationSchema;
+use crate::protocol::shared_catalog::SharedCatalog;
 use crate::sql::{QueryExecutor, parse_sql};
 use crate::yaml::schema::SqlType;
 
@@ -59,11 +60,44 @@ impl PostgresProtocol {
         // Create catalog router with the populated catalog and information_schema
         let catalog_router = CatalogRouter::new(catalog.clone(), information_schema.clone());
 
+        // Create extended protocol with catalog router
+        let catalog_router_arc = Arc::new(catalog_router.clone());
+        let extended_protocol = ExtendedProtocol::with_catalog_router(catalog_router_arc);
+
         Ok(Self {
             config,
             executor,
             _database_name: String::new(),
-            extended_protocol: ExtendedProtocol::new(),
+            extended_protocol,
+            catalog,
+            information_schema,
+            catalog_router,
+        })
+    }
+    
+    pub async fn new_with_shared_catalog(
+        config: Arc<Config>, 
+        storage: Arc<Storage>,
+        shared_catalog: SharedCatalog
+    ) -> crate::Result<Self> {
+        let executor = QueryExecutor::new(storage.clone()).await?;
+
+        // Get catalog data from shared state
+        let catalog_state = shared_catalog.read().await;
+        let catalog = catalog_state.postgres_catalog.clone();
+        let information_schema = catalog_state.information_schema.clone();
+        let catalog_router = catalog_state.catalog_router.clone();
+        drop(catalog_state); // Release the read lock
+
+        // Create extended protocol with catalog router
+        let catalog_router_arc = Arc::new(catalog_router.clone());
+        let extended_protocol = ExtendedProtocol::with_catalog_router(catalog_router_arc);
+
+        Ok(Self {
+            config,
+            executor,
+            _database_name: String::new(),
+            extended_protocol,
             catalog,
             information_schema,
             catalog_router,

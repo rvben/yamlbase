@@ -30,9 +30,13 @@ pub async fn parse_yaml_database(path: &Path) -> crate::Result<(Database, Option
                 primary_key: yaml_column.is_primary_key,
                 nullable: yaml_column.is_nullable,
                 unique: yaml_column.is_unique,
-                default: yaml_column.default_value,
-                references: yaml_column.references.map(|r| (r.table, r.column)),
+                default: yaml_column.default_value.clone(),
+                references: yaml_column.references.as_ref().map(|r| (r.table.clone(), r.column.clone())),
             };
+            
+            if yaml_column.references.is_some() {
+                info!("Column '{}' in table '{}' has foreign key reference: {:?}", col_name, table_name, column.references);
+            }
 
             column_map.insert(yaml_column.name.clone(), columns.len());
             columns.push(column);

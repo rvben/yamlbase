@@ -91,10 +91,12 @@ impl YamlColumn {
                 }
                 "REFERENCES" if i + 1 < parts.len() => {
                     let ref_str = parts[i + 1];
+                    tracing::debug!("Found REFERENCES clause: {}", ref_str);
                     if let Some(open_paren) = ref_str.find('(') {
                         if let Some(close_paren) = ref_str.find(')') {
                             let table = ref_str[..open_paren].to_string();
                             let col = ref_str[open_paren + 1..close_paren].to_string();
+                            tracing::debug!("Parsed reference: table={}, column={}", table, col);
                             column.references = Some(ForeignKeyRef { table, column: col });
                         }
                     }

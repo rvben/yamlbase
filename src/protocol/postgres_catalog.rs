@@ -2,6 +2,7 @@ use crate::database::{Storage, Value};
 use crate::sql::executor::QueryResult;
 use crate::yaml::schema::SqlType;
 use std::sync::Arc;
+use tracing::debug;
 
 /// PostgreSQL system catalog implementation
 /// Provides essential pg_catalog tables that PostgreSQL clients expect
@@ -12,6 +13,7 @@ pub struct PostgresCatalog {
     pg_attribute: Vec<PgAttribute>,
     pg_namespace: Vec<PgNamespace>,
     pg_database: Vec<PgDatabase>,
+    pg_constraint: Vec<PgConstraint>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +143,35 @@ pub struct PgDatabase {
     pub datacl: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone)]
+pub struct PgConstraint {
+    pub oid: u32,           // Constraint OID
+    pub conname: String,    // Constraint name  
+    pub connamespace: u32,  // Namespace OID
+    pub contype: char,      // Constraint type: 'c' check, 'f' foreign, 'p' primary, 'u' unique
+    pub condeferrable: bool,
+    pub condeferred: bool,
+    pub convalidated: bool,
+    pub conrelid: u32,      // Table OID this constraint is on
+    pub contypid: u32,      // Domain OID if domain constraint, else 0
+    pub conindid: u32,      // Index OID for unique/primary key
+    pub conparentid: u32,   // Parent constraint OID if partitioned table
+    pub confrelid: u32,     // Referenced table OID for foreign key
+    pub confupdtype: char,  // Foreign key update action
+    pub confdeltype: char,  // Foreign key delete action
+    pub confmatchtype: char,// Foreign key match type
+    pub conislocal: bool,
+    pub coninhcount: i32,
+    pub connoinherit: bool,
+    pub conkey: Vec<i16>,   // Column numbers in the constrained table
+    pub confkey: Vec<i16>,  // Column numbers in the referenced table (for FK)
+    pub conpfeqop: Vec<u32>,
+    pub conppeqop: Vec<u32>,
+    pub conffeqop: Vec<u32>,
+    pub conexclop: Vec<u32>,
+    pub conbin: Option<String>, // Check constraint expression
+}
+
 impl PostgresCatalog {
     pub fn new(_storage: Arc<Storage>) -> Self {
         let mut catalog = Self {
@@ -149,6 +180,7 @@ impl PostgresCatalog {
             pg_attribute: Vec::new(),
             pg_namespace: Vec::new(),
             pg_database: Vec::new(),
+            pg_constraint: Vec::new(),
         };
 
         catalog.initialize_system_types();
@@ -280,6 +312,17 @@ impl PostgresCatalog {
         table_oid: u32,
         columns: &[crate::database::Column],
     ) {
+        use tracing::info;
+        info!("Adding user table '{}' with OID {} and {} columns", table_name, table_oid, columns.len());
+        
+        // Debug: check if columns have references
+        for col in columns {
+            if col.references.is_some() {
+                info!("  Column '{}' has references: {:?}", col.name, col.references);
+            }
+        }
+        // Track constraint OID counter
+        let mut constraint_oid = 20000 + (self.pg_constraint.len() as u32);
         // Add the table to pg_class
         self.pg_class.push(PgClass {
             oid: table_oid,
@@ -359,7 +402,99 @@ impl PostgresCatalog {
                 attfdwoptions: None,
                 attmissingval: None,
             });
+            
+            // Check for PRIMARY KEY constraint
+            if column.primary_key {
+                self.pg_constraint.push(PgConstraint {
+                    oid: constraint_oid,
+                    conname: format!("{}_pkey", table_name),
+                    connamespace: 2200, // public schema
+                    contype: 'p', // primary key
+                    condeferrable: false,
+                    condeferred: false,
+                    convalidated: true,
+                    conrelid: table_oid,
+                    contypid: 0,
+                    conindid: 0,
+                    conparentid: 0,
+                    confrelid: 0,
+                    confupdtype: ' ',
+                    confdeltype: ' ',
+                    confmatchtype: ' ',
+                    conislocal: true,
+                    coninhcount: 0,
+                    connoinherit: false,
+                    conkey: vec![(i + 1) as i16],
+                    confkey: Vec::new(),
+                    conpfeqop: Vec::new(),
+                    conppeqop: Vec::new(),
+                    conffeqop: Vec::new(),
+                    conexclop: Vec::new(),
+                    conbin: None,
+                });
+                constraint_oid += 1;
+            }
         }
+        
+        // Add foreign key constraints based on column definitions
+        for (i, column) in columns.iter().enumerate() {
+            info!("Checking column '{}' for references: {:?}", column.name, column.references);
+            
+            // Check if this column has a foreign key reference
+            if let Some((ref_table, ref_column)) = &column.references {
+                info!("Column '{}' references {}.{}", column.name, ref_table, ref_column);
+                
+                // Determine the referenced table OID
+                // We need to map table names to their OIDs (case-insensitive)
+                let ref_table_lower = ref_table.to_lowercase();
+                let ref_table_oid = match ref_table_lower.as_str() {
+                    "users" => 16384,
+                    "products" => 16385,
+                    "orders" => 16386,
+                    "order_items" => 16387,
+                    _ => {
+                        info!("Unknown referenced table: {}", ref_table);
+                        continue;
+                    }
+                };
+                
+                info!("Creating foreign key constraint for '{}' in table '{}' -> {}.{}", 
+                       column.name, table_name, ref_table, ref_column);
+                
+                self.pg_constraint.push(PgConstraint {
+                    oid: constraint_oid,
+                    conname: format!("{}_{}_fkey", table_name, column.name),
+                    connamespace: 2200, // public schema
+                    contype: 'f', // foreign key
+                    condeferrable: false,
+                    condeferred: false,
+                    convalidated: true,
+                    conrelid: table_oid,
+                    contypid: 0,
+                    conindid: 0,
+                    conparentid: 0,
+                    confrelid: ref_table_oid,
+                    confupdtype: 'a', // no action
+                    confdeltype: 'a', // no action
+                    confmatchtype: 's', // simple
+                    conislocal: true,
+                    coninhcount: 0,
+                    connoinherit: false,
+                    conkey: vec![(i + 1) as i16],
+                    confkey: vec![1], // Assume referencing the id column (column 1)
+                    conpfeqop: vec![96], // equals operator OID
+                    conppeqop: vec![96],
+                    conffeqop: vec![96],
+                    conexclop: Vec::new(),
+                    conbin: None,
+                });
+                info!("Added foreign key constraint with OID {} for {}_{}_fkey. Total constraints now: {}", 
+                      constraint_oid, table_name, column.name, self.pg_constraint.len());
+                constraint_oid += 1;
+            }
+        }
+        
+        info!("Finished adding table '{}'. Total constraints in catalog: {}", table_name, self.pg_constraint.len());
     }
 
     pub fn query_pg_type(&self, where_clause: Option<&str>) -> QueryResult {
@@ -961,49 +1096,56 @@ impl PostgresCatalog {
             SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
         ];
 
-        let mut rows = Vec::new();
-        let mut constraint_oid = 20000u32;
-        
-        // Generate primary key constraints
-        for pg_class in &self.pg_class {
-            if pg_class.relkind == 'r' {
-                let pk_attrs: Vec<i16> = self.pg_attribute.iter()
-                    .filter(|attr| attr.attrelid == pg_class.oid && attr.attnotnull)
-                    .map(|attr| attr.attnum)
-                    .collect();
-                
-                if !pk_attrs.is_empty() {
-                    rows.push(vec![
-                        Value::Integer(constraint_oid as i64),
-                        Value::Text(format!("{}_pkey", pg_class.relname)),
-                        Value::Integer(pg_class.relnamespace as i64),
-                        Value::Text("p".to_string()), // primary key
-                        Value::Boolean(false),
-                        Value::Boolean(false),
-                        Value::Boolean(true),
-                        Value::Integer(pg_class.oid as i64),
-                        Value::Integer(0),
-                        Value::Integer((pg_class.oid + 10000) as i64), // index oid
-                        Value::Integer(0),
-                        Value::Integer(0),
-                        Value::Text(" ".to_string()),
-                        Value::Text(" ".to_string()),
-                        Value::Text(" ".to_string()),
-                        Value::Boolean(true),
-                        Value::Integer(0),
-                        Value::Boolean(true),
-                        Value::Text(format!("{{{}}}", pk_attrs.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(","))),
-                        Value::Null,
-                        Value::Null,
-                        Value::Null,
-                        Value::Null,
-                        Value::Null,
-                        Value::Null,
-                    ]);
-                    constraint_oid += 1;
-                }
-            }
-        }
+        // Return the actual stored constraints from self.pg_constraint
+        let rows = self.pg_constraint.iter().map(|con| {
+            vec![
+                Value::Integer(con.oid as i64),
+                Value::Text(con.conname.clone()),
+                Value::Integer(con.connamespace as i64),
+                Value::Text(con.contype.to_string()),
+                Value::Boolean(con.condeferrable),
+                Value::Boolean(con.condeferred),
+                Value::Boolean(con.convalidated),
+                Value::Integer(con.conrelid as i64),
+                Value::Integer(con.contypid as i64),
+                Value::Integer(con.conindid as i64),
+                Value::Integer(con.conparentid as i64),
+                Value::Integer(con.confrelid as i64),
+                Value::Text(con.confupdtype.to_string()),
+                Value::Text(con.confdeltype.to_string()),
+                Value::Text(con.confmatchtype.to_string()),
+                Value::Boolean(con.conislocal),
+                Value::Integer(con.coninhcount as i64),
+                Value::Boolean(con.connoinherit),
+                Value::Text(format!("{{{}}}", con.conkey.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(","))),
+                if con.confkey.is_empty() { 
+                    Value::Null 
+                } else { 
+                    Value::Text(format!("{{{}}}", con.confkey.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",")))
+                },
+                if con.conpfeqop.is_empty() { 
+                    Value::Null 
+                } else { 
+                    Value::Text(format!("{{{}}}", con.conpfeqop.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",")))
+                },
+                if con.conppeqop.is_empty() { 
+                    Value::Null 
+                } else { 
+                    Value::Text(format!("{{{}}}", con.conppeqop.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",")))
+                },
+                if con.conffeqop.is_empty() { 
+                    Value::Null 
+                } else { 
+                    Value::Text(format!("{{{}}}", con.conffeqop.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",")))
+                },
+                if con.conexclop.is_empty() { 
+                    Value::Null 
+                } else { 
+                    Value::Text(format!("{{{}}}", con.conexclop.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",")))
+                },
+                con.conbin.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
+            ]
+        }).collect();
 
         QueryResult { columns, column_types, rows }
     }

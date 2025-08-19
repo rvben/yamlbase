@@ -12,6 +12,7 @@ use tracing::{debug, error, info, warn};
 use crate::config::Config;
 use crate::database::Storage;
 use crate::protocol::Connection;
+use crate::protocol::shared_catalog::SharedCatalog;
 
 /// Connection statistics for monitoring
 #[derive(Debug, Clone)]
@@ -41,6 +42,7 @@ pub struct ConnectionManager {
     failed_connections: AtomicUsize,
     timeout_connections: AtomicUsize,
     connection_semaphore: Arc<Semaphore>,
+    shared_catalog: Option<SharedCatalog>,
 }
 
 impl Clone for ConnectionManager {
@@ -54,15 +56,23 @@ impl Clone for ConnectionManager {
             failed_connections: AtomicUsize::new(self.failed_connections.load(Ordering::SeqCst)),
             timeout_connections: AtomicUsize::new(self.timeout_connections.load(Ordering::SeqCst)),
             connection_semaphore: self.connection_semaphore.clone(),
+            shared_catalog: self.shared_catalog.clone(),
         }
     }
 }
 
 impl ConnectionManager {
-    pub fn new(config: Arc<Config>, storage: Arc<Storage>) -> Self {
+    pub async fn new(config: Arc<Config>, storage: Arc<Storage>) -> crate::Result<Self> {
         let max_connections = config.max_connections.unwrap_or(1000);
+        
+        // Create shared catalog if using PostgreSQL
+        let shared_catalog = if matches!(config.protocol, crate::config::Protocol::Postgres) {
+            Some(crate::protocol::shared_catalog::create_shared_catalog(storage.clone()).await?)
+        } else {
+            None
+        };
 
-        Self {
+        Ok(Self {
             config,
             storage,
             connections: Arc::new(RwLock::new(HashMap::new())),
@@ -71,7 +81,8 @@ impl ConnectionManager {
             failed_connections: AtomicUsize::new(0),
             timeout_connections: AtomicUsize::new(0),
             connection_semaphore: Arc::new(Semaphore::new(max_connections)),
-        }
+            shared_catalog,
+        })
     }
 
     /// Handle a new client connection with full stability features
@@ -274,7 +285,15 @@ impl ConnectionManager {
             .connection_timeout
             .unwrap_or(Duration::from_secs(30)); // 30 seconds default - more reasonable for SQL queries
 
-        let connection = Connection::new(self.config.clone(), self.storage.clone());
+        let connection = if let Some(shared_catalog) = &self.shared_catalog {
+            Connection::new_with_shared_catalog_ref(
+                self.config.clone(), 
+                self.storage.clone(),
+                shared_catalog.clone()
+            )
+        } else {
+            Connection::new(self.config.clone(), self.storage.clone())
+        };
 
         // Wrap connection handling with timeout
         let connection_future = async {

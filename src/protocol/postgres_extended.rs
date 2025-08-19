@@ -1,11 +1,13 @@
 use bytes::{BufMut, BytesMut};
 use std::collections::HashMap;
+use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tracing::debug;
 
 use crate::YamlBaseError;
 use crate::database::Value;
+use crate::protocol::catalog_router::CatalogRouter;
 use crate::sql::executor::QueryResult;
 use crate::sql::{QueryExecutor, parse_sql};
 use crate::yaml::schema::SqlType;
@@ -32,6 +34,7 @@ pub struct Portal {
 pub struct ExtendedProtocol {
     pub prepared_statements: HashMap<String, PreparedStatement>,
     pub portals: HashMap<String, Portal>,
+    pub catalog_router: Option<Arc<CatalogRouter>>,
 }
 
 impl ExtendedProtocol {
@@ -39,7 +42,20 @@ impl ExtendedProtocol {
         Self {
             prepared_statements: HashMap::new(),
             portals: HashMap::new(),
+            catalog_router: None,
         }
+    }
+    
+    pub fn with_catalog_router(catalog_router: Arc<CatalogRouter>) -> Self {
+        Self {
+            prepared_statements: HashMap::new(),
+            portals: HashMap::new(),
+            catalog_router: Some(catalog_router),
+        }
+    }
+    
+    pub fn set_catalog_router(&mut self, catalog_router: Arc<CatalogRouter>) {
+        self.catalog_router = Some(catalog_router);
     }
 }
 
@@ -418,40 +434,57 @@ impl ExtendedProtocol {
             .get(portal_name)
             .ok_or_else(|| YamlBaseError::Protocol(format!("Unknown portal: {}", portal_name)))?;
 
+        // Log the original query and parameters for debugging
+        debug!(
+            "Executing prepared statement '{}' with query: {}",
+            portal.statement.name, portal.statement.query
+        );
+        debug!("Parameters: {:?}", portal.parameters);
+
         // Execute the statement with parameter substitution
         if !portal.statement.parsed_statements.is_empty() {
             // Clone the statement and substitute parameters
             let mut statement = portal.statement.parsed_statements[0].clone();
             substitute_parameters(&mut statement, &portal.parameters)?;
 
-            match executor.execute(&statement).await {
-                Ok(result) => {
-                    debug!(
-                        "Execute result: {} rows, {} columns: {:?}",
-                        result.rows.len(),
-                        result.columns.len(),
-                        result.columns
-                    );
-                    if !result.rows.is_empty() {
-                        debug!("First row: {:?}", result.rows[0]);
-                    }
+            // Log the query after parameter substitution
+            debug!("Query after parameter substitution: {:?}", statement);
 
-                    // Pass the result formats from the portal
-                    send_data_rows(stream, &result, &portal.result_formats).await?;
+            // Check if this is a catalog query first
+            let result = if let Some(catalog_router) = &self.catalog_router {
+                if let Some(catalog_result) = catalog_router.route_statement(&statement)? {
+                    debug!("Catalog query handled by catalog router");
+                    catalog_result
+                } else {
+                    // Not a catalog query, execute normally
+                    executor.execute(&statement).await?
+                }
+            } else {
+                // No catalog router, execute normally
+                executor.execute(&statement).await?
+            };
 
-                    // Send CommandComplete
-                    let mut buf = BytesMut::new();
-                    buf.put_u8(b'C');
-                    let tag = format!("SELECT {}", result.rows.len());
-                    buf.put_u32(4 + tag.len() as u32 + 1);
-                    buf.put_slice(tag.as_bytes());
-                    buf.put_u8(0);
-                    stream.write_all(&buf).await?;
-                }
-                Err(e) => {
-                    send_error_response(stream, "XX000", &e.to_string()).await?;
-                }
+            debug!(
+                "Execute result: {} rows, {} columns: {:?}",
+                result.rows.len(),
+                result.columns.len(),
+                result.columns
+            );
+            if !result.rows.is_empty() {
+                debug!("First row: {:?}", result.rows[0]);
             }
+
+            // Pass the result formats from the portal
+            send_data_rows(stream, &result, &portal.result_formats).await?;
+
+            // Send CommandComplete
+            let mut buf = BytesMut::new();
+            buf.put_u8(b'C');
+            let tag = format!("SELECT {}", result.rows.len());
+            buf.put_u32(4 + tag.len() as u32 + 1);
+            buf.put_slice(tag.as_bytes());
+            buf.put_u8(0);
+            stream.write_all(&buf).await?;
         }
 
         Ok(())
@@ -800,35 +833,6 @@ async fn send_data_rows(
 
         stream.write_all(&buf).await?;
     }
-    Ok(())
-}
-
-async fn send_error_response(
-    stream: &mut TcpStream,
-    code: &str,
-    message: &str,
-) -> crate::Result<()> {
-    let mut buf = BytesMut::new();
-    buf.put_u8(b'E');
-
-    let error_fields = vec![(b'S', "ERROR"), (b'C', code), (b'M', message)];
-
-    let mut length = 4; // Length field
-    for (_, val) in &error_fields {
-        length += 1 + val.len() + 1; // Field type + value + null
-    }
-    length += 1; // Final null
-
-    buf.put_u32(length as u32);
-
-    for (field_type, val) in error_fields {
-        buf.put_u8(field_type);
-        buf.put_slice(val.as_bytes());
-        buf.put_u8(0);
-    }
-    buf.put_u8(0); // End of fields
-
-    stream.write_all(&buf).await?;
     Ok(())
 }
 
