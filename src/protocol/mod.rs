@@ -4,6 +4,7 @@ pub mod mysql;
 pub mod mysql_binary;
 pub mod mysql_caching_sha2;
 pub mod mysql_functions;
+pub mod mysql_information_schema;
 pub mod mysql_simple;
 pub mod mysql_system;
 pub mod postgres;

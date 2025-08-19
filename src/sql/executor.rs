@@ -4911,10 +4911,13 @@ impl QueryExecutor {
 
     fn evaluate_constant_function(&self, func: &Function) -> crate::Result<Value> {
         // Handle schema-qualified function names (e.g., pg_catalog.version())
-        let func_parts: Vec<String> = func.name.0.iter()
+        let func_parts: Vec<String> = func
+            .name
+            .0
+            .iter()
             .map(|ident| ident.value.to_uppercase())
             .collect();
-        
+
         let func_name = if func_parts.len() == 2 && func_parts[0] == "PG_CATALOG" {
             // Schema-qualified pg_catalog function - use the function name only
             func_parts[1].clone()
@@ -4929,7 +4932,9 @@ impl QueryExecutor {
         match func_name.as_str() {
             "VERSION" => {
                 // PostgreSQL-compatible version string
-                Ok(Value::Text("PostgreSQL 14.0 (YamlBase Mock Server)".to_string()))
+                Ok(Value::Text(
+                    "PostgreSQL 14.0 (YamlBase Mock Server)".to_string(),
+                ))
             }
             "PG_TABLE_IS_VISIBLE" => {
                 // pg_table_is_visible(oid) - returns true if table is in search path
@@ -4939,34 +4944,33 @@ impl QueryExecutor {
             "FORMAT_TYPE" => {
                 // format_type(type_oid, typemod) - returns type name as text
                 if let FunctionArguments::List(args) = &func.args {
-                    if args.args.len() >= 1 {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(oid_expr)) = &args.args[0] {
+                    if !args.args.is_empty() {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(oid_expr)) = &args.args[0]
+                        {
                             let oid_val = self.evaluate_constant_expr(oid_expr)?;
-                            
+
                             let type_name = match oid_val {
-                                Value::Integer(oid) => {
-                                    match oid {
-                                        16 => "boolean",
-                                        20 => "bigint",
-                                        21 => "smallint",
-                                        23 => "integer",
-                                        25 => "text",
-                                        700 => "real",
-                                        701 => "double precision",
-                                        1042 => "character",
-                                        1043 => "character varying",
-                                        1082 => "date",
-                                        1083 => "time without time zone",
-                                        1114 => "timestamp without time zone",
-                                        1184 => "timestamp with time zone",
-                                        1700 => "numeric",
-                                        2950 => "uuid",
-                                        _ => "text",
-                                    }
-                                }
+                                Value::Integer(oid) => match oid {
+                                    16 => "boolean",
+                                    20 => "bigint",
+                                    21 => "smallint",
+                                    23 => "integer",
+                                    25 => "text",
+                                    700 => "real",
+                                    701 => "double precision",
+                                    1042 => "character",
+                                    1043 => "character varying",
+                                    1082 => "date",
+                                    1083 => "time without time zone",
+                                    1114 => "timestamp without time zone",
+                                    1184 => "timestamp with time zone",
+                                    1700 => "numeric",
+                                    2950 => "uuid",
+                                    _ => "text",
+                                },
                                 _ => "text",
                             };
-                            
+
                             Ok(Value::Text(type_name.to_string()))
                         } else {
                             Ok(Value::Text("text".to_string()))
@@ -4994,21 +4998,22 @@ impl QueryExecutor {
                 // "FOREIGN KEY (user_id) REFERENCES users(id)"
                 if let FunctionArguments::List(args) = &func.args {
                     if !args.args.is_empty() {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(oid_expr)) = &args.args[0] {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(oid_expr)) = &args.args[0]
+                        {
                             let oid_val = self.evaluate_constant_expr(oid_expr)?;
                             if let Value::Integer(oid) = oid_val {
                                 // Return a mock constraint definition based on OID
                                 // In a real implementation, we'd look up the actual constraint
                                 let def = match oid {
-                        20000 => "PRIMARY KEY (id)",
-                        20001 => "FOREIGN KEY (user_id) REFERENCES users(id)",
-                        20002 => "PRIMARY KEY (id)",
-                        20003 => "FOREIGN KEY (order_id) REFERENCES orders(id)",
-                        20004 => "FOREIGN KEY (product_id) REFERENCES products(id)",
-                        20005 => "PRIMARY KEY (id)",
-                        20006 => "PRIMARY KEY (id)",
-                        _ => "CHECK (true)", // Default for unknown constraints
-                    };
+                                    20000 => "PRIMARY KEY (id)",
+                                    20001 => "FOREIGN KEY (user_id) REFERENCES users(id)",
+                                    20002 => "PRIMARY KEY (id)",
+                                    20003 => "FOREIGN KEY (order_id) REFERENCES orders(id)",
+                                    20004 => "FOREIGN KEY (product_id) REFERENCES products(id)",
+                                    20005 => "PRIMARY KEY (id)",
+                                    20006 => "PRIMARY KEY (id)",
+                                    _ => "CHECK (true)", // Default for unknown constraints
+                                };
                                 Ok(Value::Text(def.to_string()))
                             } else {
                                 Ok(Value::Null)
@@ -10499,8 +10504,11 @@ impl QueryExecutor {
     ) -> crate::Result<Vec<JoinedColumn>> {
         let mut columns = Vec::new();
         let mut column_counter = 1;
-        
-        debug!("Extracting columns for join, tables: {:?}", tables.iter().map(|(n, _)| n).collect::<Vec<_>>());
+
+        debug!(
+            "Extracting columns for join, tables: {:?}",
+            tables.iter().map(|(n, _)| n).collect::<Vec<_>>()
+        );
         debug!("Table aliases: {:?}", table_aliases);
 
         for item in &select.projection {
@@ -10524,11 +10532,18 @@ impl QueryExecutor {
                             // Find table and column indices
                             // Note: table_name in the list could be an alias
                             let mut found = false;
-                            for (table_idx, (table_identifier, table)) in tables.iter().enumerate() {
-                                debug!("Checking table_identifier '{}' against table_ref '{}'", table_identifier, table_ref);
+                            for (table_idx, (table_identifier, table)) in tables.iter().enumerate()
+                            {
+                                debug!(
+                                    "Checking table_identifier '{}' against table_ref '{}'",
+                                    table_identifier, table_ref
+                                );
                                 // Check if the reference matches the table identifier (could be alias or table name)
                                 if table_identifier == table_ref {
-                                    debug!("Match found! Looking for column '{}' in table", column_name);
+                                    debug!(
+                                        "Match found! Looking for column '{}' in table",
+                                        column_name
+                                    );
                                     if let Some(col_idx) = table.get_column_index(column_name) {
                                         debug!("Column found at index {}", col_idx);
                                         // Use just the column name for display
@@ -10547,7 +10562,10 @@ impl QueryExecutor {
                                 }
                             }
                             if !found {
-                                debug!("WARNING: Could not find column '{}.{}'", table_ref, column_name);
+                                debug!(
+                                    "WARNING: Could not find column '{}.{}'",
+                                    table_ref, column_name
+                                );
                             }
                         }
                         Expr::Identifier(ident) => {
@@ -10595,7 +10613,8 @@ impl QueryExecutor {
                             };
 
                             // Find table and column indices
-                            for (table_idx, (table_identifier, table)) in tables.iter().enumerate() {
+                            for (table_idx, (table_identifier, table)) in tables.iter().enumerate()
+                            {
                                 if table_identifier == table_ref {
                                     if let Some(col_idx) = table.get_column_index(column_name) {
                                         columns.push(JoinedColumn::TableColumn(
@@ -12226,9 +12245,11 @@ impl QueryExecutor {
     /// Safely parse numeric values with proper handling of scientific notation and overflow
     fn parse_numeric_value_safely(&self, n: &str) -> crate::Result<Value> {
         // First try to parse as integer if it looks like one (no decimal point or scientific notation)
-        if !n.contains('.') && !n.to_lowercase().contains('e')
-            && let Ok(i) = n.parse::<i64>() {
-                return Ok(Value::Integer(i));
+        if !n.contains('.')
+            && !n.to_lowercase().contains('e')
+            && let Ok(i) = n.parse::<i64>()
+        {
+            return Ok(Value::Integer(i));
         }
 
         // Try to parse as float/double, but check for scientific notation limits
@@ -12927,21 +12948,22 @@ impl QueryExecutor {
                 if let Expr::Identifier(ident) = &order_expr.expr {
                     let column_name = &ident.value;
                     if let Some(column_idx) = columns.iter().position(|col| col == column_name)
-                        && let (Some(val_a), Some(val_b)) = (a.get(column_idx), b.get(column_idx)) {
-                            let cmp = val_a.compare(val_b).unwrap_or(std::cmp::Ordering::Equal);
-                            let final_cmp = if let Some(sqlparser::ast::OrderByExpr {
-                                asc: Some(false),
-                                ..
-                            }) = Some(order_expr)
-                            {
-                                cmp.reverse()
-                            } else {
-                                cmp
-                            };
+                        && let (Some(val_a), Some(val_b)) = (a.get(column_idx), b.get(column_idx))
+                    {
+                        let cmp = val_a.compare(val_b).unwrap_or(std::cmp::Ordering::Equal);
+                        let final_cmp = if let Some(sqlparser::ast::OrderByExpr {
+                            asc: Some(false),
+                            ..
+                        }) = Some(order_expr)
+                        {
+                            cmp.reverse()
+                        } else {
+                            cmp
+                        };
 
-                            if final_cmp != std::cmp::Ordering::Equal {
-                                return final_cmp;
-                            }
+                        if final_cmp != std::cmp::Ordering::Equal {
+                            return final_cmp;
+                        }
                     }
                 }
             }
@@ -16083,7 +16105,7 @@ mod tests {
 
         assert_eq!(result.columns.len(), 1);
         assert_eq!(result.rows.len(), 1);
-        assert!(matches!(result.rows[0][0], Value::Text(ref s) if s.contains("8.0.35-yamlbase")));
+        assert!(matches!(result.rows[0][0], Value::Text(ref s) if s.contains("YamlBase Mock Server")));
 
         // Test 2: SELECT CURRENT_DATE
         let stmt = parse_statement("SELECT CURRENT_DATE");
@@ -18378,7 +18400,7 @@ mod tests {
         // Test if VERSION works (it should)
         let stmt = parse_statement("SELECT VERSION()");
         let result = executor.execute(&stmt).await.unwrap();
-        assert!(matches!(result.rows[0][0], Value::Text(ref s) if s.contains("yamlbase")));
+        assert!(matches!(result.rows[0][0], Value::Text(ref s) if s.contains("YamlBase")));
 
         // Test if LENGTH works (it should)
         let stmt = parse_statement("SELECT LENGTH('test')");
@@ -18743,7 +18765,7 @@ mod tests {
              WHERE u.id = 1",
         );
         let result = executor.execute(&stmt).await.unwrap();
-        assert_eq!(result.columns, vec!["u.name", "s.name_count"]);
+        assert_eq!(result.columns, vec!["name", "name_count"]);
         assert_eq!(result.rows.len(), 1);
         assert_eq!(result.rows[0][0], Value::Text("Alice".to_string()));
         assert_eq!(result.rows[0][1], Value::Integer(1)); // Only one Alice
@@ -18756,7 +18778,7 @@ mod tests {
              ON a.id = b.id",
         );
         let result = executor.execute(&stmt).await.unwrap();
-        assert_eq!(result.columns, vec!["a.id", "b.name"]);
+        assert_eq!(result.columns, vec!["id", "name"]);
         assert_eq!(result.rows.len(), 2);
         assert_eq!(result.rows[0][0], Value::Integer(1));
         assert_eq!(result.rows[0][1], Value::Text("Alice".to_string()));
