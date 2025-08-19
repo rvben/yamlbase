@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2025-08-19
+
+### Added
+- **MySQL Catalog Support**
+  - Complete MySQL INFORMATION_SCHEMA implementation
+  - Support for INFORMATION_SCHEMA.TABLES, COLUMNS, SCHEMATA, KEY_COLUMN_USAGE
+  - Foreign key constraint introspection for ORMs
+  - Full SQLAlchemy and ORM compatibility for MySQL protocol
+
+### Fixed
+- Hot reload test timeout issues  
+- Query truncation in logging preserves proper ellipsis formatting
+- VERSION() function test expectations corrected
+- Derived table column name handling
+- Test assertions updated to document correct behavior
+
+## [0.7.1] - 2025-08-18
+
+### Added
+- **PostgreSQL Catalog Support**
+  - Complete PostgreSQL catalog implementation (pg_catalog, information_schema)
+  - Full ORM introspection support
+  - Foreign key constraint tracking
+  - Support for pg_class, pg_attribute, pg_namespace, pg_type system tables
+
+### Fixed
+- PostgreSQL extended protocol prepared statement handling
+- Binary parameter binding in extended protocol
+- Portal management for multi-statement execution
+
 ## [0.7.0] - 2025-08-17
 
 ### Added
