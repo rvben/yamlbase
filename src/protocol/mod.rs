@@ -13,6 +13,7 @@ pub mod postgres_errors;
 pub mod postgres_extended;
 pub mod postgres_functions;
 pub mod postgres_information_schema;
+pub mod shared_catalog;
 
 pub use connection::Connection;
 pub use mysql::MySqlProtocol;

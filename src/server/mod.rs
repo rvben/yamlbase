@@ -55,7 +55,7 @@ impl Server {
 
         // Create connection manager for stable connection handling
         let connection_manager =
-            ConnectionManager::new(self.config.clone(), Arc::new(self.storage.clone()));
+            ConnectionManager::new(self.config.clone(), Arc::new(self.storage.clone())).await?;
 
         // Start background monitoring for connection stability
         let _monitoring_handle = connection_manager.start_monitoring();
