@@ -10,6 +10,7 @@ use crate::config::Config;
 use crate::database::{Storage, Value};
 use crate::protocol::mysql_binary::MySqlBinaryProtocol;
 use crate::protocol::mysql_caching_sha2::{CACHING_SHA2_PLUGIN_NAME, CachingSha2Auth};
+use crate::protocol::mysql_information_schema::MySqlInformationSchema;
 use crate::protocol::mysql_system::MySqlSystemVariables;
 use crate::sql::{QueryExecutor, parse_sql};
 
@@ -50,6 +51,7 @@ pub struct MySqlProtocol {
     _database_name: String,
     system_variables: MySqlSystemVariables,
     binary_protocol: MySqlBinaryProtocol,
+    information_schema: MySqlInformationSchema,
 }
 
 struct ConnectionState {
@@ -74,13 +76,28 @@ impl Default for ConnectionState {
 
 impl MySqlProtocol {
     pub async fn new(config: Arc<Config>, storage: Arc<Storage>) -> crate::Result<Self> {
-        let executor = QueryExecutor::new(storage).await?;
+        let executor = QueryExecutor::new(storage.clone()).await?;
+        
+        // Initialize information schema with user tables
+        let mut information_schema = MySqlInformationSchema::new(storage.clone());
+        
+        // Add user tables to information schema
+        let db_arc = storage.database();
+        let db = db_arc.read().await;
+        
+        for (table_name, table) in &db.tables {
+            information_schema.add_user_table(table_name, &table.columns);
+        }
+        
+        drop(db);
+        
         Ok(Self {
             config,
             executor,
             _database_name: String::new(),
             system_variables: MySqlSystemVariables::new(),
             binary_protocol: MySqlBinaryProtocol::new(),
+            information_schema,
         })
     }
 
@@ -1187,230 +1204,23 @@ impl MySqlProtocol {
 
         let query_upper = query.to_uppercase();
 
-        if query_upper.contains("INFORMATION_SCHEMA.TABLES") {
-            self.handle_information_schema_tables(stream, state, query)
-                .await
+        let result = if query_upper.contains("INFORMATION_SCHEMA.TABLES") {
+            self.information_schema.query_tables(Some(query))
         } else if query_upper.contains("INFORMATION_SCHEMA.COLUMNS") {
-            self.handle_information_schema_columns(stream, state, query)
-                .await
+            self.information_schema.query_columns(Some(query))
         } else if query_upper.contains("INFORMATION_SCHEMA.SCHEMATA") {
-            self.handle_information_schema_schemata(stream, state, query)
-                .await
+            self.information_schema.query_schemata(Some(query))
+        } else if query_upper.contains("INFORMATION_SCHEMA.KEY_COLUMN_USAGE") {
+            self.information_schema.query_key_column_usage(Some(query))
         } else {
             // For unhandled information_schema queries, return empty result
-            let result = crate::sql::executor::QueryResult {
+            crate::sql::executor::QueryResult {
                 columns: vec!["result".to_string()],
                 column_types: vec![crate::yaml::schema::SqlType::Text],
                 rows: Vec::new(),
-            };
-            self.send_query_result(stream, state, &result).await
-        }
-    }
-
-    async fn handle_information_schema_tables(
-        &mut self,
-        stream: &mut TcpStream,
-        state: &mut ConnectionState,
-        _query: &str,
-    ) -> crate::Result<()> {
-        debug!("Handling information_schema.tables query");
-
-        let storage = self.executor.storage();
-        let db = storage.database();
-        let db_guard = db.read().await;
-
-        let mut rows = Vec::new();
-        for (table_name, _table) in &db_guard.tables {
-            rows.push(vec![
-                Value::Text("def".to_string()),                // TABLE_CATALOG
-                Value::Text(db_guard.name.clone()),            // TABLE_SCHEMA
-                Value::Text(table_name.clone()),               // TABLE_NAME
-                Value::Text("BASE TABLE".to_string()),         // TABLE_TYPE
-                Value::Text("InnoDB".to_string()),             // ENGINE
-                Value::Text("10".to_string()),                 // VERSION
-                Value::Text("Dynamic".to_string()),            // ROW_FORMAT
-                Value::Text("0".to_string()),                  // TABLE_ROWS (we don't track this)
-                Value::Text("0".to_string()),                  // AVG_ROW_LENGTH
-                Value::Text("0".to_string()),                  // DATA_LENGTH
-                Value::Text("0".to_string()),                  // MAX_DATA_LENGTH
-                Value::Text("0".to_string()),                  // INDEX_LENGTH
-                Value::Text("0".to_string()),                  // DATA_FREE
-                Value::Null,                                   // AUTO_INCREMENT
-                Value::Null,                                   // CREATE_TIME
-                Value::Null,                                   // UPDATE_TIME
-                Value::Null,                                   // CHECK_TIME
-                Value::Text("utf8mb4_0900_ai_ci".to_string()), // TABLE_COLLATION
-                Value::Null,                                   // CHECKSUM
-                Value::Text("".to_string()),                   // CREATE_OPTIONS
-                Value::Text("".to_string()),                   // TABLE_COMMENT
-            ]);
-        }
-
-        drop(db_guard);
-
-        let result = crate::sql::executor::QueryResult {
-            columns: vec![
-                "TABLE_CATALOG".to_string(),
-                "TABLE_SCHEMA".to_string(),
-                "TABLE_NAME".to_string(),
-                "TABLE_TYPE".to_string(),
-                "ENGINE".to_string(),
-                "VERSION".to_string(),
-                "ROW_FORMAT".to_string(),
-                "TABLE_ROWS".to_string(),
-                "AVG_ROW_LENGTH".to_string(),
-                "DATA_LENGTH".to_string(),
-                "MAX_DATA_LENGTH".to_string(),
-                "INDEX_LENGTH".to_string(),
-                "DATA_FREE".to_string(),
-                "AUTO_INCREMENT".to_string(),
-                "CREATE_TIME".to_string(),
-                "UPDATE_TIME".to_string(),
-                "CHECK_TIME".to_string(),
-                "TABLE_COLLATION".to_string(),
-                "CHECKSUM".to_string(),
-                "CREATE_OPTIONS".to_string(),
-                "TABLE_COMMENT".to_string(),
-            ],
-            column_types: vec![crate::yaml::schema::SqlType::Text; 21],
-            rows,
-        };
-
-        self.send_query_result(stream, state, &result).await
-    }
-
-    async fn handle_information_schema_columns(
-        &mut self,
-        stream: &mut TcpStream,
-        state: &mut ConnectionState,
-        _query: &str,
-    ) -> crate::Result<()> {
-        debug!("Handling information_schema.columns query");
-
-        let storage = self.executor.storage();
-        let db = storage.database();
-        let db_guard = db.read().await;
-
-        let mut rows = Vec::new();
-        for (table_name, table) in &db_guard.tables {
-            for (ordinal, column) in table.columns.iter().enumerate() {
-                let (data_type, column_type) = match &column.sql_type {
-                    crate::yaml::schema::SqlType::Integer => ("int", "int(11)"),
-                    crate::yaml::schema::SqlType::BigInt => ("bigint", "bigint(20)"),
-                    crate::yaml::schema::SqlType::Boolean => ("tinyint", "tinyint(1)"),
-                    crate::yaml::schema::SqlType::Float => ("float", "float"),
-                    crate::yaml::schema::SqlType::Double => ("double", "double"),
-                    crate::yaml::schema::SqlType::Decimal(_, _) => ("decimal", "decimal(10,2)"),
-                    crate::yaml::schema::SqlType::Date => ("date", "date"),
-                    crate::yaml::schema::SqlType::Time => ("time", "time"),
-                    crate::yaml::schema::SqlType::Timestamp => ("timestamp", "timestamp"),
-                    crate::yaml::schema::SqlType::Text => ("text", "text"),
-                    crate::yaml::schema::SqlType::Varchar(_) => ("varchar", "varchar(255)"),
-                    crate::yaml::schema::SqlType::Char(_) => ("char", "char(255)"),
-                    crate::yaml::schema::SqlType::Json => ("json", "json"),
-                    crate::yaml::schema::SqlType::Uuid => ("char", "char(36)"),
-                };
-
-                rows.push(vec![
-                    Value::Text("def".to_string()),         // TABLE_CATALOG
-                    Value::Text(db_guard.name.clone()),     // TABLE_SCHEMA
-                    Value::Text(table_name.clone()),        // TABLE_NAME
-                    Value::Text(column.name.clone()),       // COLUMN_NAME
-                    Value::Text((ordinal + 1).to_string()), // ORDINAL_POSITION
-                    Value::Text(if column.nullable { "NULL" } else { "" }.to_string()), // COLUMN_DEFAULT
-                    Value::Text(if column.nullable { "YES" } else { "NO" }.to_string()), // IS_NULLABLE
-                    Value::Text(data_type.to_string()), // DATA_TYPE
-                    Value::Null,                        // CHARACTER_MAXIMUM_LENGTH
-                    Value::Null,                        // CHARACTER_OCTET_LENGTH
-                    Value::Null,                        // NUMERIC_PRECISION
-                    Value::Null,                        // NUMERIC_SCALE
-                    Value::Null,                        // DATETIME_PRECISION
-                    Value::Text("utf8mb4".to_string()), // CHARACTER_SET_NAME
-                    Value::Text("utf8mb4_0900_ai_ci".to_string()), // COLLATION_NAME
-                    Value::Text(column_type.to_string()), // COLUMN_TYPE
-                    Value::Text("".to_string()),        // COLUMN_KEY
-                    Value::Text("".to_string()),        // EXTRA
-                    Value::Text("select,insert,update,references".to_string()), // PRIVILEGES
-                    Value::Text("".to_string()),        // COLUMN_COMMENT
-                ]);
             }
-        }
-
-        drop(db_guard);
-
-        let result = crate::sql::executor::QueryResult {
-            columns: vec![
-                "TABLE_CATALOG".to_string(),
-                "TABLE_SCHEMA".to_string(),
-                "TABLE_NAME".to_string(),
-                "COLUMN_NAME".to_string(),
-                "ORDINAL_POSITION".to_string(),
-                "COLUMN_DEFAULT".to_string(),
-                "IS_NULLABLE".to_string(),
-                "DATA_TYPE".to_string(),
-                "CHARACTER_MAXIMUM_LENGTH".to_string(),
-                "CHARACTER_OCTET_LENGTH".to_string(),
-                "NUMERIC_PRECISION".to_string(),
-                "NUMERIC_SCALE".to_string(),
-                "DATETIME_PRECISION".to_string(),
-                "CHARACTER_SET_NAME".to_string(),
-                "COLLATION_NAME".to_string(),
-                "COLUMN_TYPE".to_string(),
-                "COLUMN_KEY".to_string(),
-                "EXTRA".to_string(),
-                "PRIVILEGES".to_string(),
-                "COLUMN_COMMENT".to_string(),
-            ],
-            column_types: vec![crate::yaml::schema::SqlType::Text; 20],
-            rows,
         };
-
-        self.send_query_result(stream, state, &result).await
-    }
-
-    async fn handle_information_schema_schemata(
-        &mut self,
-        stream: &mut TcpStream,
-        state: &mut ConnectionState,
-        _query: &str,
-    ) -> crate::Result<()> {
-        debug!("Handling information_schema.schemata query");
-
-        let storage = self.executor.storage();
-        let db = storage.database();
-        let db_guard = db.read().await;
-        let db_name = db_guard.name.clone();
-        drop(db_guard);
-
-        let rows = vec![
-            vec![
-                Value::Text("def".to_string()),                // CATALOG_NAME
-                Value::Text("information_schema".to_string()), // SCHEMA_NAME
-                Value::Text("utf8mb3".to_string()),            // DEFAULT_CHARACTER_SET_NAME
-                Value::Text("utf8mb3_general_ci".to_string()), // DEFAULT_COLLATION_NAME
-                Value::Null,                                   // SQL_PATH
-            ],
-            vec![
-                Value::Text("def".to_string()),                // CATALOG_NAME
-                Value::Text(db_name),                          // SCHEMA_NAME
-                Value::Text("utf8mb4".to_string()),            // DEFAULT_CHARACTER_SET_NAME
-                Value::Text("utf8mb4_0900_ai_ci".to_string()), // DEFAULT_COLLATION_NAME
-                Value::Null,                                   // SQL_PATH
-            ],
-        ];
-
-        let result = crate::sql::executor::QueryResult {
-            columns: vec![
-                "CATALOG_NAME".to_string(),
-                "SCHEMA_NAME".to_string(),
-                "DEFAULT_CHARACTER_SET_NAME".to_string(),
-                "DEFAULT_COLLATION_NAME".to_string(),
-                "SQL_PATH".to_string(),
-            ],
-            column_types: vec![crate::yaml::schema::SqlType::Text; 5],
-            rows,
-        };
-
+        
         self.send_query_result(stream, state, &result).await
     }
 
@@ -1510,14 +1320,14 @@ impl MySqlProtocol {
 
             self.write_packet(stream, state, &col_packet).await?;
         }
-
+        
         // Send EOF packet after column definitions if client doesn't support CLIENT_DEPRECATE_EOF
         if (state.capabilities & CLIENT_DEPRECATE_EOF) == 0 {
             let mut eof_packet = BytesMut::new();
             eof_packet.put_u8(0xfe); // EOF marker
             eof_packet.put_u16_le(0); // warnings
             eof_packet.put_u16_le(SERVER_STATUS_AUTOCOMMIT); // status flags
-            self.write_packet(stream, state, &eof_packet).await?;
+            self.write_packet(stream, state, &eof_packet).await?
         }
 
         // Send rows

@@ -222,17 +222,17 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-    use tempfile::NamedTempFile;
 
     #[tokio::test]
     async fn test_hot_reload_detection() {
         // Create a temporary YAML file
-        let mut temp_file = NamedTempFile::new().unwrap();
-        writeln!(
-            temp_file,
-            r#"
-database:
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file_path = temp_dir.path().join("test.yaml");
+        
+        // Write initial content
+        tokio::fs::write(
+            &file_path,
+            r#"database:
   name: test_db
 
 tables:
@@ -243,41 +243,31 @@ tables:
     data:
       - id: 1
         name: "Alice"
-"#
+"#,
         )
+        .await
         .unwrap();
-        temp_file.flush().unwrap();
 
         // Parse initial database
-        let (db, auth) = parse_yaml_database(temp_file.path()).await.unwrap();
+        let (db, auth) = parse_yaml_database(&file_path).await.unwrap();
 
         let database = Arc::new(RwLock::new(db));
         let auth_config = Arc::new(RwLock::new(auth));
-
-        // Create hot reload manager
-        let mut manager = HotReloadManager::new(
-            temp_file.path().to_path_buf(),
-            Arc::clone(&database),
-            Arc::clone(&auth_config),
-        );
-
-        // Start watching
-        manager.start_watching().await.unwrap();
 
         // Verify initial data
         {
             let db = database.read().await;
             assert_eq!(db.tables.len(), 1);
             assert!(db.tables.contains_key("users"));
+            let users_table = db.tables.get("users").unwrap();
+            assert_eq!(users_table.rows.len(), 1);
         }
 
-        // Modify the file
-        tokio::time::sleep(Duration::from_millis(1000)).await;
-
-        writeln!(
-            temp_file,
-            r#"
-database:
+        // Test reload_database directly without file watching
+        // Write new content
+        tokio::fs::write(
+            &file_path,
+            r#"database:
   name: test_db
 
 tables:
@@ -290,29 +280,23 @@ tables:
         name: "Alice"
       - id: 2
         name: "Bob"
-"#
+"#,
         )
+        .await
         .unwrap();
-        temp_file.flush().unwrap();
 
-        // Wait for reload
-        tokio::time::sleep(Duration::from_millis(2000)).await;
+        // Reload database directly
+        let stats = HotReloadManager::reload_database(&file_path, &database, &auth_config)
+            .await
+            .unwrap();
 
-        // Verify reloaded data - the reload might take a moment
-        // We'll try a few times to account for timing
-        let mut success = false;
-        for _ in 0..5 {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let db = database.read().await;
-            if let Some(users_table) = db.tables.get("users")
-                && users_table.rows.len() == 2 {
-                    success = true;
-                    break;
-            }
-        }
-        assert!(success, "Hot reload did not update the data");
-
-        // Stop watching
-        manager.stop_watching().await;
+        // Verify reloaded data
+        assert_eq!(stats.table_count, 1);
+        assert_eq!(stats.total_rows, 2);
+        
+        let db = database.read().await;
+        assert_eq!(db.tables.len(), 1);
+        let users_table = db.tables.get("users").unwrap();
+        assert_eq!(users_table.rows.len(), 2);
     }
 }

@@ -404,7 +404,9 @@ fn truncate_query(query: &str, max_len: usize) -> String {
     if normalized.len() <= max_len {
         normalized
     } else {
-        format!("{}...", &normalized[..max_len])
+        // Reserve 3 characters for "..."
+        let truncate_at = max_len.saturating_sub(3);
+        format!("{}...", &normalized[..truncate_at])
     }
 }
 
@@ -493,7 +495,8 @@ mod tests {
     fn test_query_truncation() {
         let query = "SELECT very_long_column_name_1, very_long_column_name_2, very_long_column_name_3 FROM table";
         let truncated = truncate_query(query, 30);
-        assert_eq!(truncated, "SELECT very_long_column_name_...");
+        // Should truncate at 27 characters + "..."
+        assert_eq!(truncated, "SELECT very_long_column_nam...");
     }
 
     #[test]
