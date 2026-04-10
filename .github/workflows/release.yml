@@ -37,6 +37,7 @@ jobs:
     name: Build Binaries
     needs: create-release
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       matrix:
         include:
@@ -48,7 +49,7 @@ jobs:
             target: x86_64-unknown-linux-musl
             artifact_name: yamlbase
             asset_name: yamlbase-linux-musl-amd64
-          - os: ubuntu-latest
+          - os: [self-hosted, Linux, ARM64]
             target: aarch64-unknown-linux-gnu
             artifact_name: yamlbase
             asset_name: yamlbase-linux-arm64
@@ -77,18 +78,26 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Install cross-compilation tools
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        # Native arm64 runner does not need gcc-aarch64-linux-gnu; it uses
+        # cargo-zigbuild (pre-installed) for wide glibc compatibility.
+        if: matrix.target == 'aarch64-unknown-linux-gnu' && runner.arch != 'ARM64'
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu
 
       - name: Build
-        run: |
-          if [[ "${{ matrix.target }}" == "aarch64-unknown-linux-gnu" ]]; then
-            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-          fi
-          make build-target TARGET=${{ matrix.target }}
         shell: bash
+        run: |
+          if [[ "${{ matrix.target }}" == "aarch64-unknown-linux-gnu" && "${{ runner.arch }}" == "ARM64" ]]; then
+            # Native arm64 host: build via cargo-zigbuild targeting glibc 2.28
+            # (matches manylinux_2_28) so the binary runs on older distros.
+            cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.28
+          else
+            if [[ "${{ matrix.target }}" == "aarch64-unknown-linux-gnu" ]]; then
+              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+            fi
+            make build-target TARGET=${{ matrix.target }}
+          fi
 
       - name: Rename binary
         run: |
