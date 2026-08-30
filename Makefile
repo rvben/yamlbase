@@ -1,4 +1,4 @@
-.PHONY: all build test bench clean run docker-build docker-run help bump-version release publish-crate
+.PHONY: all build test bench clean run docker-build docker-run help bump-version release publish-crate check
 
 # Note: Integration tests that spawn servers are excluded from CI coverage runs
 # due to timing/resource issues in the coverage environment. Use 'make coverage-full'
