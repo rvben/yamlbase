@@ -213,29 +213,55 @@ impl QueryExecutor {
         // Project columns
         let projected_rows = self.project_columns(&filtered_rows, &columns, table)?;
 
-        // Apply DISTINCT if specified
-        let distinct_rows = if select.distinct.is_some() {
-            self.apply_distinct(projected_rows, &select.distinct, &columns)?
+        // Keep source rows available for ORDER BY columns omitted from SELECT.
+        // Projection aliases take precedence over source column names.
+        let sorted_rows = if let Some(order_by) = &query.order_by {
+            let mut keyed_rows = filtered_rows
+                .iter()
+                .zip(projected_rows)
+                .map(|(source, projected)| {
+                    let keys = order_by
+                        .exprs
+                        .iter()
+                        .map(|order| {
+                            if let Expr::Identifier(ident) = &order.expr {
+                                let index = columns.iter().position(|item| {
+                                    let (ProjectionItem::TableColumn(name, _)
+                                    | ProjectionItem::Constant(name, _)
+                                    | ProjectionItem::Expression(name, _)) = item;
+                                    name.eq_ignore_ascii_case(&ident.value)
+                                });
+                                if let Some(index) = index {
+                                    return Ok(projected[index].clone());
+                                }
+                            }
+                            self.get_expr_value(&order.expr, source, table)
+                        })
+                        .collect::<crate::Result<Vec<_>>>()?;
+                    Ok((keys, projected))
+                })
+                .collect::<crate::Result<Vec<_>>>()?;
+            keyed_rows.sort_by(|(left, _), (right, _)| {
+                for ((left, right), order) in left.iter().zip(right).zip(&order_by.exprs) {
+                    if let Some(ordering) = left.compare(right) {
+                        let ordering = if order.asc.unwrap_or(true) {
+                            ordering
+                        } else {
+                            ordering.reverse()
+                        };
+                        if !ordering.is_eq() {
+                            return ordering;
+                        }
+                    }
+                }
+                std::cmp::Ordering::Equal
+            });
+            keyed_rows.into_iter().map(|(_, row)| row).collect()
         } else {
             projected_rows
         };
-
-        // Apply ORDER BY
-        let sorted_rows = if let Some(order_by) = &query.order_by {
-            // Convert ProjectionItem to (String, usize) for compatibility with sort_rows
-            let col_info: Vec<(String, usize)> = columns
-                .iter()
-                .enumerate()
-                .map(|(idx, item)| match item {
-                    ProjectionItem::TableColumn(name, _) => (name.clone(), idx),
-                    ProjectionItem::Constant(name, _) => (name.clone(), idx),
-                    ProjectionItem::Expression(name, _) => (name.clone(), idx),
-                })
-                .collect();
-            self.sort_rows(distinct_rows, &order_by.exprs, &col_info)?
-        } else {
-            distinct_rows
-        };
+        // DISTINCT preserves the first occurrence and therefore the sort order.
+        let sorted_rows = self.apply_distinct(sorted_rows, &select.distinct, &columns)?;
 
         // Apply LIMIT and OFFSET
         let final_rows = if let Some(limit_expr) = &query.limit {
@@ -480,6 +506,7 @@ impl QueryExecutor {
     fn evaluate_constant_expr(&self, expr: &Expr) -> crate::Result<Value> {
         debug!("Evaluating constant expression: {:?}", expr);
         match expr {
+            Expr::Nested(inner) => self.evaluate_constant_expr(inner),
             Expr::Value(val) => {
                 debug!("Converting SQL value to DB value: {:?}", val);
                 self.sql_value_to_db_value(val)
@@ -1014,7 +1041,8 @@ impl QueryExecutor {
             self.filter_joined_rows(&joined_rows, &select.selection, &all_tables, &table_aliases)?;
 
         // Project columns
-        let projected_rows = self.project_joined_columns(&filtered_rows, &columns, &all_tables)?;
+        let projected_rows =
+            self.project_joined_columns(&filtered_rows, &columns, &all_tables, &table_aliases)?;
 
         // Apply DISTINCT if specified
         let distinct_rows = if select.distinct.is_some() {
@@ -3407,6 +3435,9 @@ impl QueryExecutor {
             .unwrap_or_default();
 
         match func_name.as_str() {
+            "ADD_MONTHS" | "LAST_DAY" => {
+                self.evaluate_date_function(func, |expr| self.get_expr_value(expr, row, table))
+            }
             "UPPER" => {
                 if let FunctionArguments::List(args) = &func.args {
                     if args.args.len() == 1 {
@@ -4906,6 +4937,79 @@ impl QueryExecutor {
         }
     }
 
+    fn evaluate_date_function(
+        &self,
+        func: &Function,
+        mut evaluate: impl FnMut(&Expr) -> crate::Result<Value>,
+    ) -> crate::Result<Value> {
+        let name = func
+            .name
+            .0
+            .last()
+            .map(|part| part.value.to_uppercase())
+            .unwrap_or_default();
+        let expected = if name == "ADD_MONTHS" { 2 } else { 1 };
+        let FunctionArguments::List(args) = &func.args else {
+            return Err(YamlBaseError::Database {
+                message: format!("{name} requires {expected} arguments"),
+            });
+        };
+        if args.args.len() != expected {
+            return Err(YamlBaseError::Database {
+                message: format!("{name} requires exactly {expected} arguments"),
+            });
+        }
+        let values = args
+            .args
+            .iter()
+            .map(|arg| match arg {
+                FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => evaluate(expr),
+                _ => Err(YamlBaseError::Database {
+                    message: format!("Invalid argument for {name}"),
+                }),
+            })
+            .collect::<crate::Result<Vec<_>>>()?;
+        if values.iter().any(|value| matches!(value, Value::Null)) {
+            return Ok(Value::Null);
+        }
+        let date = match &values[0] {
+            Value::Date(date) => *date,
+            Value::Text(text) => NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| {
+                YamlBaseError::Database {
+                    message: format!("Invalid date format: {text}"),
+                }
+            })?,
+            _ => {
+                return Err(YamlBaseError::Database {
+                    message: format!("{name} requires a date argument"),
+                });
+            }
+        };
+        let result = if name == "ADD_MONTHS" {
+            let Value::Integer(months) = values[1] else {
+                return Err(YamlBaseError::Database {
+                    message: "ADD_MONTHS requires integer as second argument".to_string(),
+                });
+            };
+            let count =
+                u32::try_from(months.unsigned_abs()).map_err(|_| YamlBaseError::Database {
+                    message: "ADD_MONTHS month count is out of range".to_string(),
+                })?;
+            if months >= 0 {
+                date.checked_add_months(chrono::Months::new(count))
+            } else {
+                date.checked_sub_months(chrono::Months::new(count))
+            }
+        } else {
+            (28..=31).rev().find_map(|day| date.with_day(day))
+        };
+        result
+            .map(Value::Date)
+            .ok_or_else(|| YamlBaseError::Database {
+                message: format!("{name} date is out of range"),
+            })
+    }
+
     fn evaluate_constant_function(&self, func: &Function) -> crate::Result<Value> {
         // Handle schema-qualified function names (e.g., pg_catalog.version())
         let func_parts: Vec<String> = func
@@ -5108,122 +5212,8 @@ impl QueryExecutor {
                     })
                 }
             }
-            "ADD_MONTHS" => {
-                // ADD_MONTHS(date, n) - adds n months to date
-                if let FunctionArguments::List(args) = &func.args {
-                    if args.args.len() == 2 {
-                        if let (
-                            FunctionArg::Unnamed(FunctionArgExpr::Expr(date_expr)),
-                            FunctionArg::Unnamed(FunctionArgExpr::Expr(months_expr)),
-                        ) = (&args.args[0], &args.args[1])
-                        {
-                            let date_val = self.evaluate_constant_expr(date_expr)?;
-                            let months_val = self.evaluate_constant_expr(months_expr)?;
-
-                            // Parse date
-                            let date = match &date_val {
-                                Value::Date(d) => *d,
-                                Value::Text(s) => chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
-                                    .map_err(|_| YamlBaseError::Database {
-                                        message: format!("Invalid date format: {}", s),
-                                    })?,
-                                _ => {
-                                    return Err(YamlBaseError::Database {
-                                        message: "ADD_MONTHS requires date as first argument"
-                                            .to_string(),
-                                    });
-                                }
-                            };
-
-                            // Get months to add
-                            let months = match &months_val {
-                                Value::Integer(n) => *n,
-                                _ => {
-                                    return Err(YamlBaseError::Database {
-                                        message: "ADD_MONTHS requires integer as second argument"
-                                            .to_string(),
-                                    });
-                                }
-                            };
-
-                            // Add or subtract months
-                            let result = if months >= 0 {
-                                date + chrono::Months::new(months as u32)
-                            } else {
-                                date - chrono::Months::new((-months) as u32)
-                            };
-                            Ok(Value::Date(result))
-                        } else {
-                            Err(YamlBaseError::Database {
-                                message: "Invalid arguments for ADD_MONTHS".to_string(),
-                            })
-                        }
-                    } else {
-                        Err(YamlBaseError::Database {
-                            message: "ADD_MONTHS requires exactly 2 arguments".to_string(),
-                        })
-                    }
-                } else {
-                    Err(YamlBaseError::Database {
-                        message: "ADD_MONTHS requires arguments".to_string(),
-                    })
-                }
-            }
-            "LAST_DAY" => {
-                // LAST_DAY(date) - returns last day of month
-                if let FunctionArguments::List(args) = &func.args {
-                    if args.args.len() == 1 {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(date_expr)) =
-                            &args.args[0]
-                        {
-                            let date_val = self.evaluate_constant_expr(date_expr)?;
-
-                            let date = match &date_val {
-                                Value::Date(d) => *d,
-                                Value::Text(s) => chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
-                                    .map_err(|_| YamlBaseError::Database {
-                                        message: format!("Invalid date format: {}", s),
-                                    })?,
-                                _ => {
-                                    return Err(YamlBaseError::Database {
-                                        message: "LAST_DAY requires date argument".to_string(),
-                                    });
-                                }
-                            };
-
-                            // Get first day of next month
-                            let next_month = if date.month() == 12 {
-                                chrono::NaiveDate::from_ymd_opt(date.year() + 1, 1, 1).ok_or_else(
-                                    || YamlBaseError::Database {
-                                        message: "Invalid date calculation for next year"
-                                            .to_string(),
-                                    },
-                                )?
-                            } else {
-                                chrono::NaiveDate::from_ymd_opt(date.year(), date.month() + 1, 1)
-                                    .ok_or_else(|| YamlBaseError::Database {
-                                        message: "Invalid date calculation for next month"
-                                            .to_string(),
-                                    })?
-                            };
-                            // Subtract one day to get last day of current month
-                            let last_day = next_month - chrono::Duration::days(1);
-                            Ok(Value::Date(last_day))
-                        } else {
-                            Err(YamlBaseError::Database {
-                                message: "Invalid argument for LAST_DAY".to_string(),
-                            })
-                        }
-                    } else {
-                        Err(YamlBaseError::Database {
-                            message: "LAST_DAY requires exactly 1 argument".to_string(),
-                        })
-                    }
-                } else {
-                    Err(YamlBaseError::Database {
-                        message: "LAST_DAY requires arguments".to_string(),
-                    })
-                }
+            "ADD_MONTHS" | "LAST_DAY" => {
+                self.evaluate_date_function(func, |expr| self.evaluate_constant_expr(expr))
             }
             "UPPER" => {
                 // For SELECT without FROM, handle string literals
@@ -9061,6 +9051,44 @@ impl QueryExecutor {
         Ok(result_rows)
     }
 
+    fn equijoin_columns(
+        left: &Expr,
+        right: &Expr,
+        tables: &[(String, &Table)],
+        aliases: &std::collections::HashMap<String, String>,
+        right_table_idx: usize,
+    ) -> Option<(usize, usize)> {
+        let resolve = |expr: &Expr| {
+            let (qualifier, column) = match expr {
+                Expr::Identifier(ident) => (None, &ident.value),
+                Expr::CompoundIdentifier(parts) if parts.len() >= 2 => (
+                    Some(&parts[parts.len() - 2].value),
+                    &parts[parts.len() - 1].value,
+                ),
+                _ => return None,
+            };
+            let mut offset = 0;
+            for (table_idx, (name, table)) in tables.iter().take(right_table_idx + 1).enumerate() {
+                if qualifier.is_none_or(|q| name == q || aliases.get(q) == Some(name))
+                    && let Some(column_idx) = table.get_column_index(column)
+                {
+                    return Some((table_idx, offset + column_idx, column_idx));
+                }
+                offset += table.columns.len();
+            }
+            None
+        };
+        let (left_table, left_offset, left_column) = resolve(left)?;
+        let (right_table, right_offset, right_column) = resolve(right)?;
+        if left_table < right_table_idx && right_table == right_table_idx {
+            Some((left_offset, right_column))
+        } else if right_table < right_table_idx && left_table == right_table_idx {
+            Some((right_offset, left_column))
+        } else {
+            None
+        }
+    }
+
     fn apply_join(
         &self,
         left_rows: Vec<Vec<Value>>,
@@ -9068,12 +9096,59 @@ impl QueryExecutor {
         join_type: &JoinOperator,
         all_tables: &[(String, &Table)],
         table_aliases: &std::collections::HashMap<String, String>,
-        _right_table_idx: usize,
+        right_table_idx: usize,
     ) -> crate::Result<Vec<Vec<Value>>> {
         let mut result = Vec::new();
 
         // JOIN result size protection - prevent memory exhaustion from large Cartesian products
         const MAX_JOIN_RESULT_ROWS: usize = 1_000_000; // 1 million rows maximum
+        // Equality joins can have a small result even when the Cartesian
+        // estimate is huge. Index supported keys and cap actual emitted rows.
+        if let JoinOperator::Inner(JoinConstraint::On(Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        })) = join_type
+            && let Some((left_column, right_column)) =
+                Self::equijoin_columns(left, right, all_tables, table_aliases, right_table_idx)
+            && left_rows
+                .iter()
+                .map(|row| row.get(left_column))
+                .chain(right_table.rows.iter().map(|row| row.get(right_column)))
+                .all(|value| {
+                    value.is_some_and(|value| {
+                        !matches!(value, Value::Float(_) | Value::Double(_) | Value::Json(_))
+                    })
+                })
+        {
+            let mut index = std::collections::HashMap::<&Value, Vec<&Vec<Value>>>::new();
+            for row in &right_table.rows {
+                let key = &row[right_column];
+                if !matches!(key, Value::Null) {
+                    index.entry(key).or_default().push(row);
+                }
+            }
+            let output_rows = left_rows.iter().try_fold(0usize, |total, row| {
+                total.checked_add(index.get(&row[left_column]).map_or(0, Vec::len))
+            });
+            let Some(output_rows) = output_rows.filter(|count| *count <= MAX_JOIN_RESULT_ROWS)
+            else {
+                return Err(YamlBaseError::Database {
+                    message: format!("JOIN result exceeds maximum of {MAX_JOIN_RESULT_ROWS} rows"),
+                });
+            };
+            result.reserve(output_rows);
+            for left_row in &left_rows {
+                if let Some(matches) = index.get(&left_row[left_column]) {
+                    for right_row in matches {
+                        let mut combined = left_row.clone();
+                        combined.extend((*right_row).iter().cloned());
+                        result.push(combined);
+                    }
+                }
+            }
+            return Ok(result);
+        }
         let estimated_result_size = left_rows.len().saturating_mul(right_table.rows.len());
 
         // For cross joins and joins without proper filtering, check estimated result size
@@ -9225,6 +9300,95 @@ impl QueryExecutor {
         expr: &Expr,
         row: &[Value],
         tables: &[(String, &Table)],
+        aliases: &std::collections::HashMap<String, String>,
+    ) -> crate::Result<bool> {
+        Ok(self.evaluate_join_truth(expr, row, tables, aliases)? == Some(true))
+    }
+
+    // Preserve UNKNOWN through logical operators; only a complete predicate
+    // converts it to false. In particular, NOT UNKNOWN must remain UNKNOWN.
+    fn evaluate_join_truth(
+        &self,
+        expr: &Expr,
+        row: &[Value],
+        tables: &[(String, &Table)],
+        aliases: &std::collections::HashMap<String, String>,
+    ) -> crate::Result<Option<bool>> {
+        match expr {
+            Expr::Nested(inner) => self.evaluate_join_truth(inner, row, tables, aliases),
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr,
+            } => Ok(self
+                .evaluate_join_truth(expr, row, tables, aliases)?
+                .map(|value| !value)),
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => {
+                let left = self.evaluate_join_truth(left, row, tables, aliases)?;
+                let right = self.evaluate_join_truth(right, row, tables, aliases)?;
+                Ok(match (left, right) {
+                    (Some(false), _) | (_, Some(false)) => Some(false),
+                    (Some(true), Some(true)) => Some(true),
+                    _ => None,
+                })
+            }
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::Or,
+                right,
+            } => {
+                let left = self.evaluate_join_truth(left, row, tables, aliases)?;
+                let right = self.evaluate_join_truth(right, row, tables, aliases)?;
+                Ok(match (left, right) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                })
+            }
+            Expr::BinaryOp {
+                left,
+                op:
+                    BinaryOperator::Eq
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Lt
+                    | BinaryOperator::LtEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::GtEq,
+                right,
+            } => {
+                let left = self.get_join_expr_value(left, row, tables, aliases)?;
+                let right = self.get_join_expr_value(right, row, tables, aliases)?;
+                if matches!(left, Value::Null) || matches!(right, Value::Null) {
+                    Ok(None)
+                } else {
+                    self.evaluate_join_condition_value(expr, row, tables, aliases)
+                        .map(Some)
+                }
+            }
+            Expr::Case { .. }
+            | Expr::Value(sqlparser::ast::Value::Boolean(_) | sqlparser::ast::Value::Null) => {
+                match self.get_join_expr_value(expr, row, tables, aliases)? {
+                    Value::Boolean(value) => Ok(Some(value)),
+                    Value::Null => Ok(None),
+                    _ => Err(YamlBaseError::Database {
+                        message: "JOIN predicate must evaluate to a boolean".into(),
+                    }),
+                }
+            }
+            _ => self
+                .evaluate_join_condition_value(expr, row, tables, aliases)
+                .map(Some),
+        }
+    }
+
+    fn evaluate_join_condition_value(
+        &self,
+        expr: &Expr,
+        row: &[Value],
+        tables: &[(String, &Table)],
         table_aliases: &std::collections::HashMap<String, String>,
     ) -> crate::Result<bool> {
         match expr {
@@ -9252,6 +9416,9 @@ impl QueryExecutor {
                         let right_val =
                             self.get_join_expr_value(right, row, tables, table_aliases)?;
 
+                        if matches!(left_val, Value::Null) || matches!(right_val, Value::Null) {
+                            return Ok(false);
+                        }
                         match op {
                             BinaryOperator::Eq => Ok(left_val == right_val),
                             BinaryOperator::NotEq => Ok(left_val != right_val),
@@ -9444,6 +9611,15 @@ impl QueryExecutor {
                     self.evaluate_join_condition(inner, row, tables, table_aliases)?;
                 Ok(!inner_result)
             }
+            Expr::Case { .. } | Expr::Value(sqlparser::ast::Value::Boolean(_)) => {
+                match self.get_join_expr_value(expr, row, tables, table_aliases)? {
+                    Value::Boolean(value) => Ok(value),
+                    Value::Null => Ok(false),
+                    _ => Err(YamlBaseError::Database {
+                        message: "JOIN predicate must evaluate to a boolean".to_string(),
+                    }),
+                }
+            }
             _ => Err(YamlBaseError::NotImplemented(format!(
                 "JOIN condition expression type not yet supported: {:?}",
                 expr
@@ -9466,6 +9642,9 @@ impl QueryExecutor {
             .unwrap_or_default();
 
         match func_name.as_str() {
+            "ADD_MONTHS" | "LAST_DAY" => self.evaluate_date_function(func, |expr| {
+                self.get_join_expr_value(expr, row, tables, table_aliases)
+            }),
             "UPPER" => {
                 if let FunctionArguments::List(args) = &func.args {
                     if args.args.len() == 1 {
@@ -10046,12 +10225,12 @@ impl QueryExecutor {
         row: &[Value],
         tables: &[(String, &Table)],
         table_offsets: &[usize],
+        table_aliases: &std::collections::HashMap<String, String>,
     ) -> crate::Result<Value> {
         match expr {
             Expr::Function(func) => {
                 // Use the existing join-aware function evaluation
-                let table_aliases = std::collections::HashMap::new(); // Empty for now
-                self.evaluate_function_with_join_row(func, row, tables, &table_aliases)
+                self.evaluate_function_with_join_row(func, row, tables, table_aliases)
             }
             Expr::CompoundIdentifier(parts) if parts.len() == 2 => {
                 // Handle qualified column references like p2.PROJECT_NAME
@@ -10090,6 +10269,7 @@ impl QueryExecutor {
             }
             Expr::Value(sqlparser::ast::Value::SingleQuotedString(s)) => Ok(Value::Text(s.clone())),
             Expr::Value(sqlparser::ast::Value::Number(n, _)) => self.parse_numeric_value_safely(n),
+            Expr::Case { .. } => self.get_join_expr_value(expr, row, tables, table_aliases),
             _ => {
                 // For other expressions, try constant evaluation
                 self.evaluate_constant_expr(expr)
@@ -10732,6 +10912,7 @@ impl QueryExecutor {
         rows: &[Vec<Value>],
         columns: &[JoinedColumn],
         tables: &[(String, &Table)],
+        table_aliases: &std::collections::HashMap<String, String>,
     ) -> crate::Result<Vec<Vec<Value>>> {
         let mut projected_rows = Vec::new();
 
@@ -10770,6 +10951,7 @@ impl QueryExecutor {
                             row,
                             tables,
                             &table_offsets,
+                            table_aliases,
                         )?;
                         projected_row.push(value);
                     }
@@ -12620,17 +12802,16 @@ impl QueryExecutor {
                                 .iter()
                                 .map(|item| match item {
                                     CteProjectionItem::Column(idx) => {
-                                        row.get(*idx).cloned().unwrap_or(Value::Null)
+                                        Ok(row.get(*idx).cloned().unwrap_or(Value::Null))
                                     }
                                     CteProjectionItem::Expression(expr) => {
                                         // Evaluate the expression with the row data
                                         self.evaluate_expr_with_columns(expr, &row, &result_columns)
-                                            .unwrap_or(Value::Null)
                                     }
                                 })
-                                .collect()
+                                .collect::<crate::Result<Vec<_>>>()
                         })
-                        .collect()
+                        .collect::<crate::Result<Vec<_>>>()?
                 };
 
                 // For CTE results, we need to infer column types
@@ -13261,6 +13442,26 @@ impl QueryExecutor {
                         )),
                     },
                     BinaryOperator::Divide => match (&left_val, &right_val) {
+                        (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+                        (Value::Decimal(a), Value::Decimal(b)) => a
+                            .checked_div(*b)
+                            .map(Value::Decimal)
+                            .ok_or_else(|| YamlBaseError::Database {
+                                message: "Decimal division by zero or overflow".into(),
+                            }),
+                        (Value::Decimal(a), Value::Integer(b)) => a
+                            .checked_div(rust_decimal::Decimal::from(*b))
+                            .map(Value::Decimal)
+                            .ok_or_else(|| YamlBaseError::Database {
+                                message: "Decimal division by zero or overflow".into(),
+                            }),
+                        (Value::Integer(a), Value::Decimal(b)) => rust_decimal::Decimal::from(*a)
+                            .checked_div(*b)
+                            .map(Value::Decimal)
+                            .ok_or_else(|| YamlBaseError::Database {
+                                message: "Decimal division by zero or overflow".into(),
+                            }),
+
                         (Value::Integer(a), Value::Integer(b)) => {
                             if *b == 0 {
                                 Err(YamlBaseError::Database {
@@ -13433,6 +13634,32 @@ impl QueryExecutor {
                 // Handle functions in CTE context
                 let func_name = func.name.to_string().to_uppercase();
                 match func_name.as_str() {
+                    "ADD_MONTHS" | "LAST_DAY" => self.evaluate_date_function(func, |expr| {
+                        self.evaluate_expr_with_columns(expr, row, columns)
+                    }),
+                    "NULLIF" => {
+                        let FunctionArguments::List(args) = &func.args else {
+                            return Err(YamlBaseError::Database {
+                                message: "NULLIF requires two arguments".into(),
+                            });
+                        };
+                        let [
+                            FunctionArg::Unnamed(FunctionArgExpr::Expr(left)),
+                            FunctionArg::Unnamed(FunctionArgExpr::Expr(right)),
+                        ] = args.args.as_slice()
+                        else {
+                            return Err(YamlBaseError::Database {
+                                message: "NULLIF requires exactly two expressions".into(),
+                            });
+                        };
+                        let left = self.evaluate_expr_with_columns(left, row, columns)?;
+                        let right = self.evaluate_expr_with_columns(right, row, columns)?;
+                        Ok(if self.compare_values_equal(&left, &right) {
+                            Value::Null
+                        } else {
+                            left
+                        })
+                    }
                     "COALESCE" => {
                         if let FunctionArguments::List(args) = &func.args {
                             // COALESCE returns the first non-NULL value
@@ -13922,13 +14149,14 @@ impl QueryExecutor {
                 | JoinOperator::LeftOuter(constraint)
                 | JoinOperator::RightOuter(constraint)
                 | JoinOperator::FullOuter(constraint) => match constraint {
-                    JoinConstraint::On(expr) => expr,
+                    JoinConstraint::On(expr) => Some(expr),
                     _ => {
                         return Err(YamlBaseError::NotImplemented(
                             "Only ON clause JOINs are supported in CTE aggregates".to_string(),
                         ));
                     }
                 },
+                JoinOperator::CrossJoin => None,
                 _ => {
                     return Err(YamlBaseError::NotImplemented(
                         "This JOIN type not supported in CTE aggregates".to_string(),
@@ -13943,7 +14171,7 @@ impl QueryExecutor {
                 &join_data.rows,
                 &join_data.columns,
                 &join.join_operator,
-                Some(join_condition),
+                join_condition,
             )?;
 
             result_rows = joined_result.rows;
@@ -14707,17 +14935,16 @@ impl QueryExecutor {
                         .iter()
                         .map(|item| match item {
                             CteProjectionItem::Column(idx) => {
-                                row.get(*idx).cloned().unwrap_or(Value::Null)
+                                Ok(row.get(*idx).cloned().unwrap_or(Value::Null))
                             }
                             CteProjectionItem::Expression(expr) => {
                                 // Evaluate the expression with the row data
                                 self.evaluate_expr_with_columns(expr, &row, &columns)
-                                    .unwrap_or(Value::Null)
                             }
                         })
-                        .collect()
+                        .collect::<crate::Result<Vec<_>>>()
                 })
-                .collect()
+                .collect::<crate::Result<Vec<_>>>()?
         };
 
         // Apply DISTINCT if specified
@@ -15048,6 +15275,11 @@ impl QueryExecutor {
         right_rows: &[Vec<Value>],
         right_columns: &[String],
     ) -> crate::Result<QueryResult> {
+        if left_rows.len().saturating_mul(right_rows.len()) > 1_000_000 {
+            return Err(YamlBaseError::Database {
+                message: "JOIN result exceeds maximum of 1000000 rows".into(),
+            });
+        }
         // CROSS JOIN produces Cartesian product of all rows
         let mut result_rows = Vec::new();
 

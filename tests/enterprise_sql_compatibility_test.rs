@@ -370,12 +370,12 @@ async fn test_complex_cte_with_aggregation_and_date_functions() {
     let storage = Storage::new(db);
     let executor = QueryExecutor::new(Arc::new(storage)).await.unwrap();
 
-    // Test complex CTE with date arithmetic and aggregation - typical in enterprise reporting
+    // Use the fixed August 2025 reporting period matching the allocation fixture.
     let query = r#"
         WITH DateRange AS (
             SELECT 
-                ADD_MONTHS(CURRENT_DATE, 0) - EXTRACT(DAY FROM CURRENT_DATE) + 1 AS START_DATE,
-                LAST_DAY(ADD_MONTHS(CURRENT_DATE, 1)) AS END_DATE
+                ADD_MONTHS(DATE '2025-08-15', 0) - EXTRACT(DAY FROM DATE '2025-08-15') + 1 AS START_DATE,
+                LAST_DAY(ADD_MONTHS(DATE '2025-08-15', 1)) AS END_DATE
         ),
         ProjectSummary AS (
             SELECT
@@ -401,12 +401,13 @@ async fn test_complex_cte_with_aggregation_and_date_functions() {
 
     let query = parse_sql(query).unwrap();
     let result = executor.execute(&query[0]).await.unwrap();
-    assert!(!result.rows.is_empty());
+    assert_eq!(result.rows.len(), 3);
 
     // Verify COALESCE works in complex expressions
-    for row in &result.rows {
-        let avg_hours = &row[4];
-        assert!(!matches!(avg_hours, Value::Null)); // COALESCE should prevent NULL
+    for (row, hours) in result.rows.iter().zip([40, 30, 20]) {
+        assert_eq!(row[2], Value::Integer(1));
+        assert_eq!(row[3], Value::Decimal(rust_decimal::Decimal::from(hours)));
+        assert_eq!(row[4], Value::Decimal(rust_decimal::Decimal::from(hours)));
     }
 }
 

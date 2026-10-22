@@ -120,13 +120,13 @@ impl MySqlSystemVariables {
     /// Get a system variable value
     pub fn get_variable(&self, name: &str) -> Option<&String> {
         // Handle both @@variable and variable formats
+        let name = name.to_lowercase();
         let clean_name = name
             .trim_start_matches("@@")
             .trim_start_matches("global.")
-            .trim_start_matches("session.")
-            .to_lowercase();
+            .trim_start_matches("session.");
 
-        self.variables.get(&clean_name)
+        self.variables.get(clean_name)
     }
 
     /// Set a system variable (for SET commands)

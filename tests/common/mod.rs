@@ -329,7 +329,22 @@ impl Drop for TestServer {
 // MySQL specific helpers
 
 pub fn _mysql_connect_and_auth(server: &TestServer, username: &str, password: &str) -> TcpStream {
+    _mysql_connect_with_eof(server, username, password, false)
+}
+
+pub fn _mysql_connect_with_eof(
+    server: &TestServer,
+    username: &str,
+    password: &str,
+    deprecate_eof: bool,
+) -> TcpStream {
     let mut stream = server.connect();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
 
     // Read handshake
     let mut header = [0u8; 4];
@@ -354,7 +369,8 @@ pub fn _mysql_connect_and_auth(server: &TestServer, username: &str, password: &s
 
     // Send auth response
     let mut response = Vec::new();
-    response.extend(&0x000fa685u32.to_le_bytes()); // capabilities
+    let capabilities = 0x000fa685u32 | if deprecate_eof { 0x01000000 } else { 0 };
+    response.extend(&capabilities.to_le_bytes());
     response.extend(&16777216u32.to_le_bytes()); // max packet
     response.push(33); // charset
     response.extend(&[0u8; 23]); // reserved
@@ -445,57 +461,90 @@ fn _mysql_native_password_auth(auth_data: &[u8], password: &str) -> Vec<u8> {
         .collect()
 }
 
-pub fn _mysql_test_query(stream: &mut TcpStream, query: &str, _expected_values: Vec<&str>) {
-    // Send query
+fn _read_mysql_packet(stream: &mut TcpStream) -> Vec<u8> {
+    let mut header = [0u8; 4];
+    stream
+        .read_exact(&mut header)
+        .expect("Failed to read packet header");
+    let length = u32::from_le_bytes([header[0], header[1], header[2], 0]);
+    let mut data = vec![0; length as usize];
+    stream
+        .read_exact(&mut data)
+        .expect("Failed to read packet payload");
+    assert!(!data.is_empty(), "Unexpected empty packet");
+    assert_ne!(data[0], 0xff, "MySQL error: {:?}", data);
+    data
+}
+
+fn _read_mysql_length(data: &mut &[u8]) -> usize {
+    let tag = data[0];
+    *data = &data[1..];
+    let bytes = match tag {
+        0..=250 => return tag as usize,
+        252 => 2,
+        253 => 3,
+        254 => 8,
+        _ => panic!("Invalid length-encoded integer: {}", tag),
+    };
+    let mut value = [0; 8];
+    value[..bytes].copy_from_slice(&data[..bytes]);
+    *data = &data[bytes..];
+    usize::try_from(u64::from_le_bytes(value)).expect("Field length exceeds address space")
+}
+
+pub fn _mysql_test_query(stream: &mut TcpStream, query: &str, expected_values: Vec<&str>) {
+    _mysql_test_query_with_eof(stream, query, expected_values, false);
+}
+
+pub fn _mysql_test_query_with_eof(
+    stream: &mut TcpStream,
+    query: &str,
+    expected_values: Vec<&str>,
+    deprecate_eof: bool,
+) {
     let mut packet = Vec::new();
     packet.extend(&((query.len() + 1) as u32).to_le_bytes()[..3]);
     packet.push(0); // sequence
     packet.push(0x03); // COM_QUERY
     packet.extend(query.as_bytes());
-
     stream.write_all(&packet).expect("Failed to send query");
 
-    // Read response
-    let mut header = [0u8; 4];
-    stream
-        .read_exact(&mut header)
-        .expect("Failed to read response header");
-    let length = u32::from_le_bytes([header[0], header[1], header[2], 0]);
-
-    let mut response = vec![0u8; length as usize];
-    stream
-        .read_exact(&mut response)
-        .expect("Failed to read response");
-
-    if response[0] == 0xff {
-        let error_code = u16::from_le_bytes([response[1], response[2]]);
-        let error_msg = String::from_utf8_lossy(&response[9..]);
-        panic!("Query error {}: {}", error_code, error_msg);
+    let response = _read_mysql_packet(stream);
+    let column_count = _read_mysql_length(&mut response.as_slice());
+    assert!(column_count > 0, "Expected result set for {}", query);
+    for _ in 0..column_count {
+        _read_mysql_packet(stream);
+    }
+    // Legacy metadata and rows each have their own EOF. Modern clients omit
+    // the metadata EOF and receive a result-set OK after the rows instead.
+    if !deprecate_eof {
+        let metadata_end = _read_mysql_packet(stream);
+        assert_eq!(metadata_end.len(), 5);
+        assert_eq!(metadata_end[0], 0xfe);
     }
 
-    // Simple validation - just check that we got a result set
-    assert!(response[0] > 0, "Expected result set, got: {:?}", response);
-
-    println!("Query '{}' returned result set", query);
-
-    // Read and discard remaining packets until EOF
+    let mut values = Vec::new();
     loop {
-        let mut header = [0u8; 4];
-        if stream.read_exact(&mut header).is_err() {
+        let row = _read_mysql_packet(stream);
+        if row[0] == 0xfe && row.len() < 9 {
+            assert_eq!(row.len(), if deprecate_eof { 7 } else { 5 });
             break;
         }
-        let length = u32::from_le_bytes([header[0], header[1], header[2], 0]);
-
-        let mut data = vec![0u8; length as usize];
-        if stream.read_exact(&mut data).is_err() {
-            break;
+        let mut fields = row.as_slice();
+        for _ in 0..column_count {
+            if fields[0] == 0xfb {
+                values.push("NULL".to_string());
+                fields = &fields[1..];
+            } else {
+                let length = _read_mysql_length(&mut fields);
+                values
+                    .push(String::from_utf8(fields[..length].to_vec()).expect("Invalid row UTF-8"));
+                fields = &fields[length..];
+            }
         }
-
-        // Check for EOF packet
-        if length == 5 && data[0] == 0xfe {
-            break;
-        }
+        assert!(fields.is_empty(), "Unexpected trailing row data");
     }
+    assert_eq!(values, expected_values, "Unexpected result for {}", query);
 }
 
 pub fn _mysql_test_ping(stream: &mut TcpStream) {
