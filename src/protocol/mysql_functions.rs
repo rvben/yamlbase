@@ -814,11 +814,12 @@ impl MySqlFunctions {
         };
 
         let parts: Result<Vec<u32>, _> = ip_str.split('.').map(|s| s.parse()).collect();
-        if let Ok(parts) = parts {
-            if parts.len() == 4 && parts.iter().all(|&p| p <= 255) {
-                let result = (parts[0] << 24) + (parts[1] << 16) + (parts[2] << 8) + parts[3];
-                return Ok(Value::Integer(result as i64));
-            }
+        if let Ok(parts) = parts
+            && parts.len() == 4
+            && parts.iter().all(|&p| p <= 255)
+        {
+            let result = (parts[0] << 24) + (parts[1] << 16) + (parts[2] << 8) + parts[3];
+            return Ok(Value::Integer(result as i64));
         }
 
         Ok(Value::Null)

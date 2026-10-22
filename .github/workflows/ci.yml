@@ -123,10 +123,13 @@ jobs:
 
   benchmark:
     name: Performance Benchmark
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, yamlbase-x64-ci]
+    timeout-minutes: 90
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

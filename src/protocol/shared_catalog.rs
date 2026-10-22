@@ -2,10 +2,10 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::info;
 
-use crate::database::Storage;
+use super::catalog_router::CatalogRouter;
 use super::postgres_catalog::PostgresCatalog;
 use super::postgres_information_schema::PostgresInformationSchema;
-use super::catalog_router::CatalogRouter;
+use crate::database::Storage;
 
 /// Shared catalog state that persists across connections
 pub struct SharedCatalogState {
@@ -24,21 +24,29 @@ impl SharedCatalogState {
         let db_arc = storage.database();
         let db = db_arc.read().await;
 
-        let mut table_oid = 16384; // Start user table OIDs at 16384 (above system range)
-        for (table_name, table) in &db.tables {
-            info!("Adding table '{}' with OID {} to shared catalog", table_name, table_oid);
+        // Start user table OIDs at 16384 (above system range).
+        for (table_oid, (table_name, table)) in (16384..).zip(&db.tables) {
+            info!(
+                "Adding table '{}' with OID {} to shared catalog",
+                table_name, table_oid
+            );
             catalog.add_user_table(table_name, table_oid, &table.columns);
             information_schema.add_user_table(table_name, &table.columns);
-            table_oid += 1;
         }
-        
+
         // Debug: check what constraints we have after initialization
         info!("Shared catalog initialization complete");
         let constraints_result = catalog.query_pg_constraint();
-        info!("Total constraints in shared catalog: {} rows", constraints_result.rows.len());
+        info!(
+            "Total constraints in shared catalog: {} rows",
+            constraints_result.rows.len()
+        );
         for row in &constraints_result.rows {
-            if let (Some(crate::database::Value::Text(name)), Some(crate::database::Value::Text(contype))) = 
-                (row.get(1), row.get(2)) {
+            if let (
+                Some(crate::database::Value::Text(name)),
+                Some(crate::database::Value::Text(contype)),
+            ) = (row.get(1), row.get(2))
+            {
                 info!("  - Constraint: {} (type={})", name, contype);
             }
         }

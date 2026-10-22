@@ -92,13 +92,13 @@ impl YamlColumn {
                 "REFERENCES" if i + 1 < parts.len() => {
                     let ref_str = parts[i + 1];
                     tracing::debug!("Found REFERENCES clause: {}", ref_str);
-                    if let Some(open_paren) = ref_str.find('(') {
-                        if let Some(close_paren) = ref_str.find(')') {
-                            let table = ref_str[..open_paren].to_string();
-                            let col = ref_str[open_paren + 1..close_paren].to_string();
-                            tracing::debug!("Parsed reference: table={}, column={}", table, col);
-                            column.references = Some(ForeignKeyRef { table, column: col });
-                        }
+                    if let Some(open_paren) = ref_str.find('(')
+                        && let Some(close_paren) = ref_str.find(')')
+                    {
+                        let table = ref_str[..open_paren].to_string();
+                        let col = ref_str[open_paren + 1..close_paren].to_string();
+                        tracing::debug!("Parsed reference: table={}, column={}", table, col);
+                        column.references = Some(ForeignKeyRef { table, column: col });
                     }
                     i += 2;
                 }
@@ -166,38 +166,38 @@ pub enum SqlType {
 
 #[cfg(test)]
 pub(super) fn extract_size(type_str: &str) -> Option<usize> {
-    if let Some(start) = type_str.find('(') {
-        if let Some(end) = type_str.find(')') {
-            return type_str[start + 1..end].parse().ok();
-        }
+    if let Some(start) = type_str.find('(')
+        && let Some(end) = type_str.find(')')
+    {
+        return type_str[start + 1..end].parse().ok();
     }
     None
 }
 
 #[cfg(not(test))]
 fn extract_size(type_str: &str) -> Option<usize> {
-    if let Some(start) = type_str.find('(') {
-        if let Some(end) = type_str.find(')') {
-            return type_str[start + 1..end].parse().ok();
-        }
+    if let Some(start) = type_str.find('(')
+        && let Some(end) = type_str.find(')')
+    {
+        return type_str[start + 1..end].parse().ok();
     }
     None
 }
 
 fn extract_decimal_params(type_str: &str) -> Option<(u32, u32)> {
-    if let Some(start) = type_str.find('(') {
-        if let Some(end) = type_str.find(')') {
-            let params = &type_str[start + 1..end];
-            let parts: Vec<&str> = params.split(',').collect();
-            if parts.len() == 2 {
-                if let (Ok(p), Ok(s)) = (parts[0].trim().parse(), parts[1].trim().parse()) {
-                    return Some((p, s));
-                }
-            } else if parts.len() == 1 {
-                if let Ok(p) = parts[0].trim().parse() {
-                    return Some((p, 0));
-                }
+    if let Some(start) = type_str.find('(')
+        && let Some(end) = type_str.find(')')
+    {
+        let params = &type_str[start + 1..end];
+        let parts: Vec<&str> = params.split(',').collect();
+        if parts.len() == 2 {
+            if let (Ok(p), Ok(s)) = (parts[0].trim().parse(), parts[1].trim().parse()) {
+                return Some((p, s));
             }
+        } else if parts.len() == 1
+            && let Ok(p) = parts[0].trim().parse()
+        {
+            return Some((p, 0));
         }
     }
     None

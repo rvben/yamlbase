@@ -169,10 +169,10 @@ impl QueryLogger {
         }
 
         // Write to file if configured
-        if let Some(ref file_path) = self.config.file_path {
-            if let Err(e) = self.write_to_file(&entry, file_path).await {
-                error!("Failed to write query log to file: {}", e);
-            }
+        if let Some(ref file_path) = self.config.file_path
+            && let Err(e) = self.write_to_file(&entry, file_path).await
+        {
+            error!("Failed to write query log to file: {}", e);
         }
 
         // Log to tracing

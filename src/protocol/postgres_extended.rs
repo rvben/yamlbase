@@ -45,7 +45,7 @@ impl ExtendedProtocol {
             catalog_router: None,
         }
     }
-    
+
     pub fn with_catalog_router(catalog_router: Arc<CatalogRouter>) -> Self {
         Self {
             prepared_statements: HashMap::new(),
@@ -53,7 +53,7 @@ impl ExtendedProtocol {
             catalog_router: Some(catalog_router),
         }
     }
-    
+
     pub fn set_catalog_router(&mut self, catalog_router: Arc<CatalogRouter>) {
         self.catalog_router = Some(catalog_router);
     }
@@ -117,12 +117,13 @@ impl ExtendedProtocol {
         let parsed_statements = parse_sql(&query)?;
 
         // If no parameter types were provided, we need to infer them from the query
-        if parameter_types.is_empty() && !parsed_statements.is_empty() {
-            if let Statement::Query(query_ref) = &parsed_statements[0] {
-                let inferred_types = infer_parameter_types(query_ref);
-                debug!("Inferred {} parameters from query", inferred_types.len());
-                parameter_types = inferred_types;
-            }
+        if parameter_types.is_empty()
+            && !parsed_statements.is_empty()
+            && let Statement::Query(query_ref) = &parsed_statements[0]
+        {
+            let inferred_types = infer_parameter_types(query_ref);
+            debug!("Inferred {} parameters from query", inferred_types.len());
+            parameter_types = inferred_types;
         }
 
         debug!(
@@ -663,16 +664,14 @@ fn extract_columns_and_types_from_select(
             }
             sqlparser::ast::SelectItem::Wildcard(_) => {
                 // For SELECT *, we need to get all columns from the table
-                if let Some(table) = select.from.first() {
-                    if let Some(table_name) = get_table_name_from_relation(&table.relation) {
-                        if let Ok(db) = executor.storage().database().try_read() {
-                            if let Some(table) = db.get_table(&table_name) {
-                                for col in &table.columns {
-                                    columns.push(col.name.clone());
-                                    types.push(col.sql_type.clone());
-                                }
-                            }
-                        }
+                if let Some(table) = select.from.first()
+                    && let Some(table_name) = get_table_name_from_relation(&table.relation)
+                    && let Ok(db) = executor.storage().database().try_read()
+                    && let Some(table) = db.get_table(&table_name)
+                {
+                    for col in &table.columns {
+                        columns.push(col.name.clone());
+                        types.push(col.sql_type.clone());
                     }
                 }
             }
@@ -894,10 +893,10 @@ fn substitute_parameters_in_query(
     query: &mut sqlparser::ast::Query,
     parameters: &[Value],
 ) -> crate::Result<()> {
-    if let sqlparser::ast::SetExpr::Select(select) = &mut *query.body {
-        if let Some(selection) = &mut select.selection {
-            substitute_parameters_in_expr(selection, parameters)?;
-        }
+    if let sqlparser::ast::SetExpr::Select(select) = &mut *query.body
+        && let Some(selection) = &mut select.selection
+    {
+        substitute_parameters_in_expr(selection, parameters)?;
     }
     Ok(())
 }
@@ -1039,23 +1038,19 @@ fn infer_types_in_expr(
                 | sqlparser::ast::BinaryOperator::Gt
                 | sqlparser::ast::BinaryOperator::GtEq => {
                     // If one side is a parameter and the other is a column, infer type
-                    if let Expr::Value(SqlValue::Placeholder(s)) = &**left {
-                        if let Some(num_str) = s.strip_prefix('$') {
-                            if let Ok(param_num) = num_str.parse::<usize>() {
-                                if let Some(inferred_type) = infer_type_from_expr(right) {
-                                    parameter_types.insert(param_num, inferred_type);
-                                }
-                            }
-                        }
+                    if let Expr::Value(SqlValue::Placeholder(s)) = &**left
+                        && let Some(num_str) = s.strip_prefix('$')
+                        && let Ok(param_num) = num_str.parse::<usize>()
+                        && let Some(inferred_type) = infer_type_from_expr(right)
+                    {
+                        parameter_types.insert(param_num, inferred_type);
                     }
-                    if let Expr::Value(SqlValue::Placeholder(s)) = &**right {
-                        if let Some(num_str) = s.strip_prefix('$') {
-                            if let Ok(param_num) = num_str.parse::<usize>() {
-                                if let Some(inferred_type) = infer_type_from_expr(left) {
-                                    parameter_types.insert(param_num, inferred_type);
-                                }
-                            }
-                        }
+                    if let Expr::Value(SqlValue::Placeholder(s)) = &**right
+                        && let Some(num_str) = s.strip_prefix('$')
+                        && let Ok(param_num) = num_str.parse::<usize>()
+                        && let Some(inferred_type) = infer_type_from_expr(left)
+                    {
+                        parameter_types.insert(param_num, inferred_type);
                     }
                 }
                 sqlparser::ast::BinaryOperator::And | sqlparser::ast::BinaryOperator::Or => {
@@ -1114,8 +1109,9 @@ fn infer_types_in_expr(
             // If the pattern is a parameter, mark it as text
             if let Expr::Value(SqlValue::Placeholder(s)) = &**pattern {
                 if let Some(num_str) = s.strip_prefix('$')
-                    && let Ok(param_num) = num_str.parse::<usize>() {
-                        parameter_types.insert(param_num, SqlType::Text);
+                    && let Ok(param_num) = num_str.parse::<usize>()
+                {
+                    parameter_types.insert(param_num, SqlType::Text);
                 }
             } else {
                 infer_types_in_expr(pattern, parameter_types);

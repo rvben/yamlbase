@@ -48,11 +48,10 @@ impl PostgresProtocol {
         let db_arc = storage.database();
         let db = db_arc.read().await;
 
-        let mut table_oid = 16384; // Start user table OIDs at 16384 (above system range)
-        for (table_name, table) in &db.tables {
+        // Start user table OIDs at 16384 (above system range).
+        for (table_oid, (table_name, table)) in (16384..).zip(&db.tables) {
             catalog.add_user_table(table_name, table_oid, &table.columns);
             information_schema.add_user_table(table_name, &table.columns);
-            table_oid += 1;
         }
 
         drop(db);
@@ -74,11 +73,11 @@ impl PostgresProtocol {
             catalog_router,
         })
     }
-    
+
     pub async fn new_with_shared_catalog(
-        config: Arc<Config>, 
+        config: Arc<Config>,
         storage: Arc<Storage>,
-        shared_catalog: SharedCatalog
+        shared_catalog: SharedCatalog,
     ) -> crate::Result<Self> {
         let executor = QueryExecutor::new(storage.clone()).await?;
 
@@ -500,7 +499,7 @@ impl PostgresProtocol {
             self.send_ready_for_query(stream).await?;
             return Ok(());
         }
-        
+
         // Fallback to old catalog query handler for compatibility
         if let Some(result) = self.handle_catalog_query(query).await? {
             self.send_query_result(stream, &result).await?;
@@ -701,7 +700,9 @@ impl PostgresProtocol {
             return Ok(Some(self.catalog.query_pg_tables()));
         }
 
-        if query_upper.contains("PG_STATIO_USER_TABLES") || query_upper.contains("PG_CATALOG.PG_STATIO_USER_TABLES") {
+        if query_upper.contains("PG_STATIO_USER_TABLES")
+            || query_upper.contains("PG_CATALOG.PG_STATIO_USER_TABLES")
+        {
             return Ok(Some(self.catalog.query_pg_statio_user_tables()));
         }
 

@@ -329,8 +329,9 @@ impl PostgresInformationSchema {
                     continue;
                 }
                 if let Some(table_name) = self.extract_table_name_from_where(where_clause)
-                    && column.table_name != table_name {
-                        continue;
+                    && column.table_name != table_name
+                {
+                    continue;
                 }
             }
 
@@ -554,13 +555,20 @@ impl PostgresInformationSchema {
         ];
 
         let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
         ];
 
         let mut rows = Vec::new();
-        
+
         // Add primary key constraints for each table
         for table in &self.tables {
             if table.table_schema == "public" {
@@ -579,7 +587,11 @@ impl PostgresInformationSchema {
             }
         }
 
-        QueryResult { columns, column_types, rows }
+        QueryResult {
+            columns,
+            column_types,
+            rows,
+        }
     }
 
     pub fn query_key_column_usage(&self) -> QueryResult {
@@ -596,21 +608,29 @@ impl PostgresInformationSchema {
         ];
 
         let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Integer,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Integer,
             SqlType::Integer,
         ];
 
         let mut rows = Vec::new();
-        
+
         // Add key columns for primary keys
         for table in &self.tables {
             if table.table_schema == "public" {
                 // Find primary key columns for this table
-                let pk_columns: Vec<&InformationSchemaColumn> = self.columns.iter()
+                let pk_columns: Vec<&InformationSchemaColumn> = self
+                    .columns
+                    .iter()
                     .filter(|col| col.table_name == table.table_name && col.is_nullable == "NO")
                     .collect();
-                
+
                 for (idx, col) in pk_columns.iter().enumerate() {
                     rows.push(vec![
                         Value::Text("postgres".to_string()),
@@ -627,7 +647,11 @@ impl PostgresInformationSchema {
             }
         }
 
-        QueryResult { columns, column_types, rows }
+        QueryResult {
+            columns,
+            column_types,
+            rows,
+        }
     }
 
     pub fn query_referential_constraints(&self) -> QueryResult {
@@ -644,13 +668,23 @@ impl PostgresInformationSchema {
         ];
 
         let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
             SqlType::Text,
         ];
 
         // Return empty - no foreign keys defined in YAML yet
-        QueryResult { columns, column_types, rows: vec![] }
+        QueryResult {
+            columns,
+            column_types,
+            rows: vec![],
+        }
     }
 
     pub fn query_check_constraints(&self) -> QueryResult {
@@ -661,12 +695,14 @@ impl PostgresInformationSchema {
             "check_clause".to_string(),
         ];
 
-        let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
-        ];
+        let column_types = vec![SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text];
 
         // Return empty - no check constraints defined
-        QueryResult { columns, column_types, rows: vec![] }
+        QueryResult {
+            columns,
+            column_types,
+            rows: vec![],
+        }
     }
 
     pub fn query_routines(&self) -> QueryResult {
@@ -679,12 +715,19 @@ impl PostgresInformationSchema {
         ];
 
         let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
             SqlType::Text,
         ];
 
         // Return empty - no routines in a mock database
-        QueryResult { columns, column_types, rows: vec![] }
+        QueryResult {
+            columns,
+            column_types,
+            rows: vec![],
+        }
     }
 
     pub fn query_parameters(&self) -> QueryResult {
@@ -699,12 +742,21 @@ impl PostgresInformationSchema {
         ];
 
         let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Integer,
-            SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
         ];
 
         // Return empty - no function parameters
-        QueryResult { columns, column_types, rows: vec![] }
+        QueryResult {
+            columns,
+            column_types,
+            rows: vec![],
+        }
     }
 
     pub fn query_views(&self) -> QueryResult {
@@ -722,13 +774,24 @@ impl PostgresInformationSchema {
         ];
 
         let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
         ];
 
         // Return empty - no views defined
-        QueryResult { columns, column_types, rows: vec![] }
+        QueryResult {
+            columns,
+            column_types,
+            rows: vec![],
+        }
     }
 
     pub fn query_sequences(&self) -> QueryResult {
@@ -748,13 +811,25 @@ impl PostgresInformationSchema {
         ];
 
         let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Integer, SqlType::Integer, SqlType::Integer, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
         ];
 
         // Return empty - no sequences in a mock database
-        QueryResult { columns, column_types, rows: vec![] }
+        QueryResult {
+            columns,
+            column_types,
+            rows: vec![],
+        }
     }
 }
-

@@ -18,7 +18,7 @@ mod complex_joins_in_cte_test {
             "sf_project_v2".to_string(),
             vec![
                 Column {
-                    name: "sap_project_id".to_string(),
+                    name: "project_id".to_string(),
                     sql_type: SqlType::Varchar(255),
                     primary_key: true,
                     nullable: false,
@@ -204,7 +204,7 @@ mod complex_joins_in_cte_test {
             "sf_project_v2".to_string(),
             vec![
                 Column {
-                    name: "sap_project_id".to_string(),
+                    name: "project_id".to_string(),
                     sql_type: SqlType::Varchar(255),
                     primary_key: true,
                     nullable: false,
@@ -247,7 +247,7 @@ mod complex_joins_in_cte_test {
                     references: None,
                 },
                 Column {
-                    name: "sap_project_id".to_string(),
+                    name: "project_id".to_string(),
                     sql_type: SqlType::Varchar(255),
                     primary_key: false,
                     nullable: false,
@@ -443,7 +443,7 @@ mod complex_joins_in_cte_test {
             "sf_project_v2".to_string(),
             vec![
                 Column {
-                    name: "sap_project_id".to_string(),
+                    name: "project_id".to_string(),
                     sql_type: SqlType::Varchar(255),
                     primary_key: true,
                     nullable: false,

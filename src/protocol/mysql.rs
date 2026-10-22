@@ -77,20 +77,20 @@ impl Default for ConnectionState {
 impl MySqlProtocol {
     pub async fn new(config: Arc<Config>, storage: Arc<Storage>) -> crate::Result<Self> {
         let executor = QueryExecutor::new(storage.clone()).await?;
-        
+
         // Initialize information schema with user tables
         let mut information_schema = MySqlInformationSchema::new(storage.clone());
-        
+
         // Add user tables to information schema
         let db_arc = storage.database();
         let db = db_arc.read().await;
-        
+
         for (table_name, table) in &db.tables {
             information_schema.add_user_table(table_name, &table.columns);
         }
-        
+
         drop(db);
-        
+
         Ok(Self {
             config,
             executor,
@@ -493,10 +493,10 @@ impl MySqlProtocol {
         }
 
         // Handle SET commands
-        if let Ok(handled) = self.system_variables.handle_set_command(query_trimmed) {
-            if handled {
-                return self.send_ok(stream, state, 0, 0).await;
-            }
+        if let Ok(handled) = self.system_variables.handle_set_command(query_trimmed)
+            && handled
+        {
+            return self.send_ok(stream, state, 0, 0).await;
         }
 
         // Handle MySQL-specific SHOW commands
@@ -1220,7 +1220,7 @@ impl MySqlProtocol {
                 rows: Vec::new(),
             }
         };
-        
+
         self.send_query_result(stream, state, &result).await
     }
 
@@ -1320,7 +1320,7 @@ impl MySqlProtocol {
 
             self.write_packet(stream, state, &col_packet).await?;
         }
-        
+
         // Send EOF packet after column definitions if client doesn't support CLIENT_DEPRECATE_EOF
         if (state.capabilities & CLIENT_DEPRECATE_EOF) == 0 {
             let mut eof_packet = BytesMut::new();

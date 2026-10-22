@@ -61,7 +61,7 @@ coverage-open: coverage-html
 
 # Run benchmarks
 bench:
-	cargo bench --all-features
+	cargo bench --bench sql_performance --all-features
 
 # Clean build artifacts
 clean:

@@ -295,7 +295,7 @@ async fn test_complex_where_with_not_in_regression() {
         "sf_project_v2".to_string(),
         vec![
             Column {
-                name: "sap_project_id".to_string(),
+                name: "project_id".to_string(),
                 sql_type: SqlType::Varchar(255),
                 primary_key: true,
                 nullable: false,
@@ -380,7 +380,7 @@ async fn test_complex_where_with_not_in_regression() {
         "sf_project_allocations".to_string(),
         vec![
             Column {
-                name: "sap_project_id".to_string(),
+                name: "project_id".to_string(),
                 sql_type: SqlType::Varchar(255),
                 primary_key: false,
                 nullable: false,
