@@ -64,7 +64,7 @@ impl Clone for ConnectionManager {
 impl ConnectionManager {
     pub async fn new(config: Arc<Config>, storage: Arc<Storage>) -> crate::Result<Self> {
         let max_connections = config.max_connections.unwrap_or(1000);
-        
+
         // Create shared catalog if using PostgreSQL
         let shared_catalog = if matches!(config.protocol, crate::config::Protocol::Postgres) {
             Some(crate::protocol::shared_catalog::create_shared_catalog(storage.clone()).await?)
@@ -287,9 +287,9 @@ impl ConnectionManager {
 
         let connection = if let Some(shared_catalog) = &self.shared_catalog {
             Connection::new_with_shared_catalog_ref(
-                self.config.clone(), 
+                self.config.clone(),
                 self.storage.clone(),
-                shared_catalog.clone()
+                shared_catalog.clone(),
             )
         } else {
             Connection::new(self.config.clone(), self.storage.clone())

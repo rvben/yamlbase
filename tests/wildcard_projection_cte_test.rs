@@ -15,7 +15,7 @@ async fn test_wildcard_projection_cte() {
         "sf_project_allocations".to_string(),
         vec![
             Column {
-                name: "sap_project_id".to_string(),
+                name: "project_id".to_string(),
                 sql_type: SqlType::Varchar(50),
                 primary_key: false,
                 nullable: false,
@@ -86,7 +86,7 @@ async fn test_wildcard_projection_cte() {
         "sf_project_v2".to_string(),
         vec![
             Column {
-                name: "sap_project_id".to_string(),
+                name: "project_id".to_string(),
                 sql_type: SqlType::Varchar(50),
                 primary_key: false,
                 nullable: false,

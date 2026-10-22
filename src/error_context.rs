@@ -48,18 +48,16 @@ impl SqlErrorContext {
         ];
 
         for pattern in patterns {
-            if let Some(start) = error_lower.find(pattern) {
-                if let Some(name_start) = error[start..].find('\'') {
-                    if let Some(name_end) = error[start + name_start + 1..].find('\'') {
-                        let name =
-                            &error[start + name_start + 1..start + name_start + 1 + name_end];
+            if let Some(start) = error_lower.find(pattern)
+                && let Some(name_start) = error[start..].find('\'')
+                && let Some(name_end) = error[start + name_start + 1..].find('\'')
+            {
+                let name = &error[start + name_start + 1..start + name_start + 1 + name_end];
 
-                        // Find this name in the query
-                        if let Some(pos) = query.to_lowercase().find(&name.to_lowercase()) {
-                            let (line, col) = Self::position_to_line_col(query, pos);
-                            return (line, col, Some(pos));
-                        }
-                    }
+                // Find this name in the query
+                if let Some(pos) = query.to_lowercase().find(&name.to_lowercase()) {
+                    let (line, col) = Self::position_to_line_col(query, pos);
+                    return (line, col, Some(pos));
                 }
             }
         }
@@ -248,8 +246,8 @@ fn levenshtein(s1: &str, s2: &str) -> usize {
     for (i, row) in matrix.iter_mut().enumerate().take(len1 + 1) {
         row[0] = i;
     }
-    for j in 0..=len2 {
-        matrix[0][j] = j;
+    for (j, cell) in matrix[0].iter_mut().enumerate() {
+        *cell = j;
     }
 
     for (i, c1) in s1.chars().enumerate() {

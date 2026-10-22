@@ -1327,25 +1327,24 @@ impl QueryExecutor {
         let pk_column = &table.columns[pk_idx].name;
 
         // Look for simple equality: WHERE primary_key = value
-        if let Expr::BinaryOp { left, op, right } = where_expr {
-            if matches!(op, BinaryOperator::Eq) {
-                // Check if left side is the primary key column
-                if let Expr::Identifier(ident) = left.as_ref() {
-                    if ident.value.to_lowercase() == pk_column.to_lowercase() {
-                        // Extract the value from the right side
-                        if let Expr::Value(sql_value) = right.as_ref() {
-                            return self.sql_value_to_db_value(sql_value).ok();
-                        }
-                    }
+        if let Expr::BinaryOp { left, op, right } = where_expr
+            && matches!(op, BinaryOperator::Eq)
+        {
+            // Check if left side is the primary key column
+            if let Expr::Identifier(ident) = left.as_ref()
+                && ident.value.to_lowercase() == pk_column.to_lowercase()
+            {
+                // Extract the value from the right side
+                if let Expr::Value(sql_value) = right.as_ref() {
+                    return self.sql_value_to_db_value(sql_value).ok();
                 }
-                // Also check if right side is the column (value = primary_key)
-                if let Expr::Identifier(ident) = right.as_ref() {
-                    if ident.value.to_lowercase() == pk_column.to_lowercase() {
-                        if let Expr::Value(sql_value) = left.as_ref() {
-                            return self.sql_value_to_db_value(sql_value).ok();
-                        }
-                    }
-                }
+            }
+            // Also check if right side is the column (value = primary_key)
+            if let Expr::Identifier(ident) = right.as_ref()
+                && ident.value.to_lowercase() == pk_column.to_lowercase()
+                && let Expr::Value(sql_value) = left.as_ref()
+            {
+                return self.sql_value_to_db_value(sql_value).ok();
             }
         }
 
@@ -1543,15 +1542,15 @@ impl QueryExecutor {
 
         // Type conversion: if comparing dates with text, try to parse text as date
         if matches!(value, Value::Date(_)) {
-            if let Value::Text(s) = &low_value {
-                if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-                    low_value = Value::Date(date);
-                }
+            if let Value::Text(s) = &low_value
+                && let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            {
+                low_value = Value::Date(date);
             }
-            if let Value::Text(s) = &high_value {
-                if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-                    high_value = Value::Date(date);
-                }
+            if let Value::Text(s) = &high_value
+                && let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            {
+                high_value = Value::Date(date);
             }
         }
 
@@ -1590,15 +1589,15 @@ impl QueryExecutor {
 
         // Type conversion: if comparing dates with text, try to parse text as date
         if matches!(value, Value::Date(_)) {
-            if let Value::Text(s) = &low_value {
-                if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-                    low_value = Value::Date(date);
-                }
+            if let Value::Text(s) = &low_value
+                && let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            {
+                low_value = Value::Date(date);
             }
-            if let Value::Text(s) = &high_value {
-                if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-                    high_value = Value::Date(date);
-                }
+            if let Value::Text(s) = &high_value
+                && let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            {
+                high_value = Value::Date(date);
             }
         }
 
@@ -3059,14 +3058,13 @@ impl QueryExecutor {
 
         // Find window functions in the projection
         for (col_idx, item) in columns.iter().enumerate() {
-            if let ProjectionItem::Expression(_, expr) = item {
-                if let Some(window_result) =
+            if let ProjectionItem::Expression(_, expr) = item
+                && let Some(window_result) =
                     self.evaluate_window_function_for_all_rows(expr, rows, table)?
-                {
-                    // Store the computed values for each row
-                    for (row_idx, value) in window_result.into_iter().enumerate() {
-                        window_values.insert((row_idx, col_idx), value);
-                    }
+            {
+                // Store the computed values for each row
+                for (row_idx, value) in window_result.into_iter().enumerate() {
+                    window_values.insert((row_idx, col_idx), value);
                 }
             }
         }
@@ -3229,18 +3227,17 @@ impl QueryExecutor {
 
         rows.sort_by(|a, b| {
             for order_expr in order_by {
-                if let Expr::Identifier(ident) = &order_expr.expr {
-                    if let Some(&idx) = col_map.get(ident.value.as_str()) {
-                        if let Some(ord) = a[idx].compare(&b[idx]) {
-                            let ord = if order_expr.asc.unwrap_or(true) {
-                                ord
-                            } else {
-                                ord.reverse()
-                            };
-                            if !ord.is_eq() {
-                                return ord;
-                            }
-                        }
+                if let Expr::Identifier(ident) = &order_expr.expr
+                    && let Some(&idx) = col_map.get(ident.value.as_str())
+                    && let Some(ord) = a[idx].compare(&b[idx])
+                {
+                    let ord = if order_expr.asc.unwrap_or(true) {
+                        ord
+                    } else {
+                        ord.reverse()
+                    };
+                    if !ord.is_eq() {
+                        return ord;
                     }
                 }
             }
@@ -7548,10 +7545,10 @@ impl QueryExecutor {
     fn is_aggregate_query(&self, select: &Select) -> bool {
         for item in &select.projection {
             match item {
-                SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
-                    if Self::contains_aggregate_function(expr) {
-                        return true;
-                    }
+                SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. }
+                    if Self::contains_aggregate_function(expr) =>
+                {
+                    return true;
                 }
                 _ => {}
             }
@@ -7583,10 +7580,10 @@ impl QueryExecutor {
                 results,
                 else_result,
             } => {
-                if let Some(operand_expr) = operand {
-                    if Self::contains_aggregate_function(operand_expr) {
-                        return true;
-                    }
+                if let Some(operand_expr) = operand
+                    && Self::contains_aggregate_function(operand_expr)
+                {
+                    return true;
                 }
                 for condition in conditions {
                     if Self::contains_aggregate_function(condition) {
@@ -7598,10 +7595,10 @@ impl QueryExecutor {
                         return true;
                     }
                 }
-                if let Some(else_expr) = else_result {
-                    if Self::contains_aggregate_function(else_expr) {
-                        return true;
-                    }
+                if let Some(else_expr) = else_result
+                    && Self::contains_aggregate_function(else_expr)
+                {
+                    return true;
                 }
                 false
             }
@@ -8367,23 +8364,21 @@ impl QueryExecutor {
                     "AVG" => crate::yaml::schema::SqlType::Double,
                     "MIN" | "MAX" => {
                         // For MIN/MAX, try to infer the type from the argument expression
-                        if let FunctionArguments::List(args) = &func.args {
-                            if args.args.len() == 1 {
-                                if let FunctionArg::Unnamed(FunctionArgExpr::Expr(
-                                    Expr::Identifier(ident),
-                                )) = &args.args[0]
-                                {
-                                    // Try to get the column type if it's a simple column reference
-                                    // Try to find the column type from storage
-                                    let db_arc = self.storage.database();
-                                    if let Ok(database) = db_arc.try_read() {
-                                        for table in database.tables.values() {
-                                            if let Some(col) =
-                                                table.columns.iter().find(|c| c.name == ident.value)
-                                            {
-                                                return col.sql_type.clone();
-                                            }
-                                        }
+                        if let FunctionArguments::List(args) = &func.args
+                            && args.args.len() == 1
+                            && let FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Identifier(
+                                ident,
+                            ))) = &args.args[0]
+                        {
+                            // Try to get the column type if it's a simple column reference
+                            // Try to find the column type from storage
+                            let db_arc = self.storage.database();
+                            if let Ok(database) = db_arc.try_read() {
+                                for table in database.tables.values() {
+                                    if let Some(col) =
+                                        table.columns.iter().find(|c| c.name == ident.value)
+                                    {
+                                        return col.sql_type.clone();
                                     }
                                 }
                             }
@@ -8621,10 +8616,9 @@ impl QueryExecutor {
                                                     Some(current_min) => {
                                                         if let Some(ord) =
                                                             value.compare(current_min)
+                                                            && ord.is_lt()
                                                         {
-                                                            if ord.is_lt() {
-                                                                min_value = Some(value);
-                                                            }
+                                                            min_value = Some(value);
                                                         }
                                                     }
                                                 }
@@ -8665,10 +8659,9 @@ impl QueryExecutor {
                                                     Some(current_max) => {
                                                         if let Some(ord) =
                                                             value.compare(current_max)
+                                                            && ord.is_gt()
                                                         {
-                                                            if ord.is_gt() {
-                                                                max_value = Some(value);
-                                                            }
+                                                            max_value = Some(value);
                                                         }
                                                     }
                                                 }
@@ -9317,15 +9310,15 @@ impl QueryExecutor {
 
                 // Type conversion: if comparing dates with text, try to parse text as date
                 if matches!(value, Value::Date(_)) {
-                    if let Value::Text(s) = &low_value {
-                        if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-                            low_value = Value::Date(date);
-                        }
+                    if let Value::Text(s) = &low_value
+                        && let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                    {
+                        low_value = Value::Date(date);
                     }
-                    if let Value::Text(s) = &high_value {
-                        if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-                            high_value = Value::Date(date);
-                        }
+                    if let Value::Text(s) = &high_value
+                        && let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                    {
+                        high_value = Value::Date(date);
                     }
                 }
 
@@ -10067,11 +10060,11 @@ impl QueryExecutor {
 
                 // Find the table index
                 for (table_idx, (table_name, table)) in tables.iter().enumerate() {
-                    if table_name == table_ref {
-                        if let Some(col_idx) = table.get_column_index(column_name) {
-                            let position = table_offsets[table_idx] + col_idx;
-                            return Ok(row.get(position).cloned().unwrap_or(Value::Null));
-                        }
+                    if table_name == table_ref
+                        && let Some(col_idx) = table.get_column_index(column_name)
+                    {
+                        let position = table_offsets[table_idx] + col_idx;
+                        return Ok(row.get(position).cloned().unwrap_or(Value::Null));
                     }
                 }
 
@@ -10615,15 +10608,15 @@ impl QueryExecutor {
                             // Find table and column indices
                             for (table_idx, (table_identifier, table)) in tables.iter().enumerate()
                             {
-                                if table_identifier == table_ref {
-                                    if let Some(col_idx) = table.get_column_index(column_name) {
-                                        columns.push(JoinedColumn::TableColumn(
-                                            alias.value.clone(),
-                                            table_idx,
-                                            col_idx,
-                                        ));
-                                        break;
-                                    }
+                                if table_identifier == table_ref
+                                    && let Some(col_idx) = table.get_column_index(column_name)
+                                {
+                                    columns.push(JoinedColumn::TableColumn(
+                                        alias.value.clone(),
+                                        table_idx,
+                                        col_idx,
+                                    ));
+                                    break;
                                 }
                             }
                         }
@@ -16105,7 +16098,9 @@ mod tests {
 
         assert_eq!(result.columns.len(), 1);
         assert_eq!(result.rows.len(), 1);
-        assert!(matches!(result.rows[0][0], Value::Text(ref s) if s.contains("YamlBase Mock Server")));
+        assert!(
+            matches!(result.rows[0][0], Value::Text(ref s) if s.contains("YamlBase Mock Server"))
+        );
 
         // Test 2: SELECT CURRENT_DATE
         let stmt = parse_statement("SELECT CURRENT_DATE");

@@ -216,13 +216,12 @@ async fn test_comprehensive_subquery_validation() {
                 "   ✅ Scalar subquery in SELECT works! Got {} rows",
                 result.rows.len()
             );
-            if !result.rows.is_empty() {
-                if let (Value::Text(name), Value::Integer(salary), Value::Integer(max_sal)) =
+            if !result.rows.is_empty()
+                && let (Value::Text(name), Value::Integer(salary), Value::Integer(max_sal)) =
                     (&result.rows[0][0], &result.rows[0][1], &result.rows[0][2])
-                {
-                    println!("      - {name}: ${salary} (max: ${max_sal})");
-                    assert_eq!(*max_sal, 80000, "Max salary should be 80000");
-                }
+            {
+                println!("      - {name}: ${salary} (max: ${max_sal})");
+                assert_eq!(*max_sal, 80000, "Max salary should be 80000");
             }
         }
         Err(e) => {

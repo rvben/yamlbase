@@ -228,7 +228,7 @@ mod tests {
         // Create a temporary YAML file
         let temp_dir = tempfile::tempdir().unwrap();
         let file_path = temp_dir.path().join("test.yaml");
-        
+
         // Write initial content
         tokio::fs::write(
             &file_path,
@@ -293,7 +293,7 @@ tables:
         // Verify reloaded data
         assert_eq!(stats.table_count, 1);
         assert_eq!(stats.total_rows, 2);
-        
+
         let db = database.read().await;
         assert_eq!(db.tables.len(), 1);
         let users_table = db.tables.get("users").unwrap();

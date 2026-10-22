@@ -65,12 +65,12 @@ impl Storage {
         table_name: &str,
         pk_value: &Value,
     ) -> Option<Vec<Value>> {
-        if let Some(table_index) = self.primary_key_index.get(table_name) {
-            if let Some(row_idx) = table_index.get(pk_value) {
-                let db = self.database.read().await;
-                if let Some(table) = db.get_table(table_name) {
-                    return table.rows.get(*row_idx).cloned();
-                }
+        if let Some(table_index) = self.primary_key_index.get(table_name)
+            && let Some(row_idx) = table_index.get(pk_value)
+        {
+            let db = self.database.read().await;
+            if let Some(table) = db.get_table(table_name) {
+                return table.rows.get(*row_idx).cloned();
             }
         }
         None

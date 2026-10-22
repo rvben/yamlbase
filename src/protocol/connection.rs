@@ -4,8 +4,8 @@ use tracing::error;
 
 use crate::config::{Config, Protocol};
 use crate::database::Storage;
-use crate::protocol::{MySqlProtocol, PostgresProtocol};
 use crate::protocol::shared_catalog::SharedCatalog;
+use crate::protocol::{MySqlProtocol, PostgresProtocol};
 
 pub struct Connection {
     config: Arc<Config>,
@@ -15,37 +15,37 @@ pub struct Connection {
 
 impl Connection {
     pub fn new(config: Arc<Config>, storage: Arc<Storage>) -> Self {
-        Self { 
-            config, 
+        Self {
+            config,
             storage,
             shared_catalog: None,
         }
     }
-    
+
     pub async fn new_with_shared_catalog(
-        config: Arc<Config>, 
-        storage: Arc<Storage>
+        config: Arc<Config>,
+        storage: Arc<Storage>,
     ) -> crate::Result<Self> {
         let shared_catalog = if matches!(config.protocol, Protocol::Postgres) {
             Some(crate::protocol::shared_catalog::create_shared_catalog(storage.clone()).await?)
         } else {
             None
         };
-        
-        Ok(Self { 
-            config, 
+
+        Ok(Self {
+            config,
             storage,
             shared_catalog,
         })
     }
-    
+
     pub fn new_with_shared_catalog_ref(
-        config: Arc<Config>, 
+        config: Arc<Config>,
         storage: Arc<Storage>,
-        shared_catalog: SharedCatalog
+        shared_catalog: SharedCatalog,
     ) -> Self {
-        Self { 
-            config, 
+        Self {
+            config,
             storage,
             shared_catalog: Some(shared_catalog),
         }
@@ -56,10 +56,11 @@ impl Connection {
             Protocol::Postgres => {
                 let mut protocol = if let Some(shared_catalog) = &self.shared_catalog {
                     PostgresProtocol::new_with_shared_catalog(
-                        self.config.clone(), 
+                        self.config.clone(),
                         self.storage.clone(),
-                        shared_catalog.clone()
-                    ).await?
+                        shared_catalog.clone(),
+                    )
+                    .await?
                 } else {
                     PostgresProtocol::new(self.config.clone(), self.storage.clone()).await?
                 };

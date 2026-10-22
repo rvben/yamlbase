@@ -84,7 +84,7 @@ impl MySqlInformationSchema {
     /// Add a user table to the information schema
     pub fn add_user_table(&mut self, table_name: &str, columns: &[crate::database::Column]) {
         info!("Adding table '{}' to MySQL information_schema", table_name);
-        
+
         // Store foreign key references
         for col in columns {
             if let Some((ref_table, ref_column)) = &col.references {
@@ -100,7 +100,7 @@ impl MySqlInformationSchema {
                 });
             }
         }
-        
+
         // Add table info
         self.tables.push(TableInfo {
             table_catalog: "def".to_string(),
@@ -128,9 +128,9 @@ impl MySqlInformationSchema {
 
         // Add column info
         for (pos, col) in columns.iter().enumerate() {
-            let (data_type, column_type, char_max_len, numeric_precision, numeric_scale) = 
+            let (data_type, column_type, char_max_len, numeric_precision, numeric_scale) =
                 self.sql_type_to_mysql_types(&col.sql_type);
-            
+
             self.columns.push(ColumnInfo {
                 table_catalog: "def".to_string(),
                 table_schema: "public".to_string(),
@@ -149,18 +149,31 @@ impl MySqlInformationSchema {
                 } else {
                     None
                 },
-                character_set_name: if matches!(col.sql_type, SqlType::Text | SqlType::Varchar(_) | SqlType::Char(_)) {
+                character_set_name: if matches!(
+                    col.sql_type,
+                    SqlType::Text | SqlType::Varchar(_) | SqlType::Char(_)
+                ) {
                     Some("utf8mb4".to_string())
                 } else {
                     None
                 },
-                collation_name: if matches!(col.sql_type, SqlType::Text | SqlType::Varchar(_) | SqlType::Char(_)) {
+                collation_name: if matches!(
+                    col.sql_type,
+                    SqlType::Text | SqlType::Varchar(_) | SqlType::Char(_)
+                ) {
                     Some("utf8mb4_0900_ai_ci".to_string())
                 } else {
                     None
                 },
                 column_type: column_type.to_string(),
-                column_key: if col.primary_key { "PRI" } else if col.unique { "UNI" } else { "" }.to_string(),
+                column_key: if col.primary_key {
+                    "PRI"
+                } else if col.unique {
+                    "UNI"
+                } else {
+                    ""
+                }
+                .to_string(),
                 extra: String::new(),
                 privileges: "select,insert,update,references".to_string(),
                 column_comment: String::new(),
@@ -170,16 +183,31 @@ impl MySqlInformationSchema {
         }
     }
 
-    fn sql_type_to_mysql_types(&self, sql_type: &SqlType) -> (&str, String, Option<i64>, Option<i64>, Option<i64>) {
+    fn sql_type_to_mysql_types(
+        &self,
+        sql_type: &SqlType,
+    ) -> (&str, String, Option<i64>, Option<i64>, Option<i64>) {
         match sql_type {
             SqlType::Integer => ("int", "int".to_string(), None, Some(10), Some(0)),
             SqlType::BigInt => ("bigint", "bigint".to_string(), None, Some(19), Some(0)),
             SqlType::Float => ("float", "float".to_string(), None, Some(12), None),
             SqlType::Double => ("double", "double".to_string(), None, Some(22), None),
-            SqlType::Decimal(p, s) => ("decimal", format!("decimal({},{})", p, s), None, Some(*p as i64), Some(*s as i64)),
+            SqlType::Decimal(p, s) => (
+                "decimal",
+                format!("decimal({},{})", p, s),
+                None,
+                Some(*p as i64),
+                Some(*s as i64),
+            ),
             SqlType::Boolean => ("tinyint", "tinyint(1)".to_string(), None, Some(1), Some(0)),
             SqlType::Char(n) => ("char", format!("char({})", n), Some(*n as i64), None, None),
-            SqlType::Varchar(n) => ("varchar", format!("varchar({})", n), Some(*n as i64), None, None),
+            SqlType::Varchar(n) => (
+                "varchar",
+                format!("varchar({})", n),
+                Some(*n as i64),
+                None,
+                None,
+            ),
             SqlType::Text => ("text", "text".to_string(), Some(65535), None, None),
             SqlType::Date => ("date", "date".to_string(), None, None, None),
             SqlType::Time => ("time", "time".to_string(), None, None, None),
@@ -255,10 +283,25 @@ impl MySqlInformationSchema {
                 Value::Integer(table.max_data_length),
                 Value::Integer(table.index_length),
                 Value::Integer(table.data_free),
-                table.auto_increment.map(Value::Integer).unwrap_or(Value::Null),
-                table.create_time.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
-                table.update_time.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
-                table.check_time.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
+                table
+                    .auto_increment
+                    .map(Value::Integer)
+                    .unwrap_or(Value::Null),
+                table
+                    .create_time
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
+                table
+                    .update_time
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
+                table
+                    .check_time
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
                 Value::Text(table.table_collation.clone()),
                 table.checksum.map(Value::Integer).unwrap_or(Value::Null),
                 Value::Text(table.create_options.clone()),
@@ -333,16 +376,33 @@ impl MySqlInformationSchema {
                 Value::Text(col.table_name.clone()),
                 Value::Text(col.column_name.clone()),
                 Value::Integer(col.ordinal_position),
-                col.column_default.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
+                col.column_default
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
                 Value::Text(col.is_nullable.clone()),
                 Value::Text(col.data_type.clone()),
-                col.character_maximum_length.map(Value::Integer).unwrap_or(Value::Null),
-                col.character_octet_length.map(Value::Integer).unwrap_or(Value::Null),
-                col.numeric_precision.map(Value::Integer).unwrap_or(Value::Null),
+                col.character_maximum_length
+                    .map(Value::Integer)
+                    .unwrap_or(Value::Null),
+                col.character_octet_length
+                    .map(Value::Integer)
+                    .unwrap_or(Value::Null),
+                col.numeric_precision
+                    .map(Value::Integer)
+                    .unwrap_or(Value::Null),
                 col.numeric_scale.map(Value::Integer).unwrap_or(Value::Null),
-                col.datetime_precision.map(Value::Integer).unwrap_or(Value::Null),
-                col.character_set_name.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
-                col.collation_name.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
+                col.datetime_precision
+                    .map(Value::Integer)
+                    .unwrap_or(Value::Null),
+                col.character_set_name
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
+                col.collation_name
+                    .as_ref()
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null),
                 Value::Text(col.column_type.clone()),
                 Value::Text(col.column_key.clone()),
                 Value::Text(col.extra.clone()),
@@ -455,7 +515,7 @@ impl MySqlInformationSchema {
         ];
 
         let mut rows = Vec::new();
-        
+
         // Add foreign key constraints from stored foreign keys
         for fk in &self.foreign_keys {
             rows.push(vec![

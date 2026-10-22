@@ -2,7 +2,6 @@ use crate::database::{Storage, Value};
 use crate::sql::executor::QueryResult;
 use crate::yaml::schema::SqlType;
 use std::sync::Arc;
-use tracing::debug;
 
 /// PostgreSQL system catalog implementation
 /// Provides essential pg_catalog tables that PostgreSQL clients expect
@@ -145,26 +144,26 @@ pub struct PgDatabase {
 
 #[derive(Debug, Clone)]
 pub struct PgConstraint {
-    pub oid: u32,           // Constraint OID
-    pub conname: String,    // Constraint name  
-    pub connamespace: u32,  // Namespace OID
-    pub contype: char,      // Constraint type: 'c' check, 'f' foreign, 'p' primary, 'u' unique
+    pub oid: u32,          // Constraint OID
+    pub conname: String,   // Constraint name
+    pub connamespace: u32, // Namespace OID
+    pub contype: char,     // Constraint type: 'c' check, 'f' foreign, 'p' primary, 'u' unique
     pub condeferrable: bool,
     pub condeferred: bool,
     pub convalidated: bool,
-    pub conrelid: u32,      // Table OID this constraint is on
-    pub contypid: u32,      // Domain OID if domain constraint, else 0
-    pub conindid: u32,      // Index OID for unique/primary key
-    pub conparentid: u32,   // Parent constraint OID if partitioned table
-    pub confrelid: u32,     // Referenced table OID for foreign key
-    pub confupdtype: char,  // Foreign key update action
-    pub confdeltype: char,  // Foreign key delete action
-    pub confmatchtype: char,// Foreign key match type
+    pub conrelid: u32,       // Table OID this constraint is on
+    pub contypid: u32,       // Domain OID if domain constraint, else 0
+    pub conindid: u32,       // Index OID for unique/primary key
+    pub conparentid: u32,    // Parent constraint OID if partitioned table
+    pub confrelid: u32,      // Referenced table OID for foreign key
+    pub confupdtype: char,   // Foreign key update action
+    pub confdeltype: char,   // Foreign key delete action
+    pub confmatchtype: char, // Foreign key match type
     pub conislocal: bool,
     pub coninhcount: i32,
     pub connoinherit: bool,
-    pub conkey: Vec<i16>,   // Column numbers in the constrained table
-    pub confkey: Vec<i16>,  // Column numbers in the referenced table (for FK)
+    pub conkey: Vec<i16>,  // Column numbers in the constrained table
+    pub confkey: Vec<i16>, // Column numbers in the referenced table (for FK)
     pub conpfeqop: Vec<u32>,
     pub conppeqop: Vec<u32>,
     pub conffeqop: Vec<u32>,
@@ -313,12 +312,20 @@ impl PostgresCatalog {
         columns: &[crate::database::Column],
     ) {
         use tracing::info;
-        info!("Adding user table '{}' with OID {} and {} columns", table_name, table_oid, columns.len());
-        
+        info!(
+            "Adding user table '{}' with OID {} and {} columns",
+            table_name,
+            table_oid,
+            columns.len()
+        );
+
         // Debug: check if columns have references
         for col in columns {
             if col.references.is_some() {
-                info!("  Column '{}' has references: {:?}", col.name, col.references);
+                info!(
+                    "  Column '{}' has references: {:?}",
+                    col.name, col.references
+                );
             }
         }
         // Track constraint OID counter
@@ -402,14 +409,14 @@ impl PostgresCatalog {
                 attfdwoptions: None,
                 attmissingval: None,
             });
-            
+
             // Check for PRIMARY KEY constraint
             if column.primary_key {
                 self.pg_constraint.push(PgConstraint {
                     oid: constraint_oid,
                     conname: format!("{}_pkey", table_name),
                     connamespace: 2200, // public schema
-                    contype: 'p', // primary key
+                    contype: 'p',       // primary key
                     condeferrable: false,
                     condeferred: false,
                     convalidated: true,
@@ -435,15 +442,21 @@ impl PostgresCatalog {
                 constraint_oid += 1;
             }
         }
-        
+
         // Add foreign key constraints based on column definitions
         for (i, column) in columns.iter().enumerate() {
-            info!("Checking column '{}' for references: {:?}", column.name, column.references);
-            
+            info!(
+                "Checking column '{}' for references: {:?}",
+                column.name, column.references
+            );
+
             // Check if this column has a foreign key reference
             if let Some((ref_table, ref_column)) = &column.references {
-                info!("Column '{}' references {}.{}", column.name, ref_table, ref_column);
-                
+                info!(
+                    "Column '{}' references {}.{}",
+                    column.name, ref_table, ref_column
+                );
+
                 // Determine the referenced table OID
                 // We need to map table names to their OIDs (case-insensitive)
                 let ref_table_lower = ref_table.to_lowercase();
@@ -457,15 +470,17 @@ impl PostgresCatalog {
                         continue;
                     }
                 };
-                
-                info!("Creating foreign key constraint for '{}' in table '{}' -> {}.{}", 
-                       column.name, table_name, ref_table, ref_column);
-                
+
+                info!(
+                    "Creating foreign key constraint for '{}' in table '{}' -> {}.{}",
+                    column.name, table_name, ref_table, ref_column
+                );
+
                 self.pg_constraint.push(PgConstraint {
                     oid: constraint_oid,
                     conname: format!("{}_{}_fkey", table_name, column.name),
                     connamespace: 2200, // public schema
-                    contype: 'f', // foreign key
+                    contype: 'f',       // foreign key
                     condeferrable: false,
                     condeferred: false,
                     convalidated: true,
@@ -474,8 +489,8 @@ impl PostgresCatalog {
                     conindid: 0,
                     conparentid: 0,
                     confrelid: ref_table_oid,
-                    confupdtype: 'a', // no action
-                    confdeltype: 'a', // no action
+                    confupdtype: 'a',   // no action
+                    confdeltype: 'a',   // no action
                     confmatchtype: 's', // simple
                     conislocal: true,
                     coninhcount: 0,
@@ -488,13 +503,22 @@ impl PostgresCatalog {
                     conexclop: Vec::new(),
                     conbin: None,
                 });
-                info!("Added foreign key constraint with OID {} for {}_{}_fkey. Total constraints now: {}", 
-                      constraint_oid, table_name, column.name, self.pg_constraint.len());
+                info!(
+                    "Added foreign key constraint with OID {} for {}_{}_fkey. Total constraints now: {}",
+                    constraint_oid,
+                    table_name,
+                    column.name,
+                    self.pg_constraint.len()
+                );
                 constraint_oid += 1;
             }
         }
-        
-        info!("Finished adding table '{}'. Total constraints in catalog: {}", table_name, self.pg_constraint.len());
+
+        info!(
+            "Finished adding table '{}'. Total constraints in catalog: {}",
+            table_name,
+            self.pg_constraint.len()
+        );
     }
 
     pub fn query_pg_type(&self, where_clause: Option<&str>) -> QueryResult {
@@ -682,10 +706,11 @@ impl PostgresCatalog {
         let mut rows = Vec::new();
         for pg_class in &self.pg_class {
             // Simple filtering
-            if let Some(where_clause) = where_clause {
-                if where_clause.contains("relkind = 'r'") && pg_class.relkind != 'r' {
-                    continue;
-                }
+            if let Some(where_clause) = where_clause
+                && where_clause.contains("relkind = 'r'")
+                && pg_class.relkind != 'r'
+            {
+                continue;
             }
 
             rows.push(vec![
@@ -915,12 +940,30 @@ impl PostgresCatalog {
         ];
 
         let column_types = vec![
-            SqlType::Integer, SqlType::Text, SqlType::Integer, SqlType::Integer,
-            SqlType::Integer, SqlType::Float, SqlType::Float, SqlType::Integer,
-            SqlType::Text, SqlType::Char(1), SqlType::Boolean, SqlType::Boolean,
-            SqlType::Boolean, SqlType::Boolean, SqlType::Char(1), SqlType::Char(1),
-            SqlType::Integer, SqlType::Integer, SqlType::Integer, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Float,
+            SqlType::Float,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Char(1),
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Char(1),
+            SqlType::Char(1),
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
         ];
 
         // Add some essential built-in functions that clients expect
@@ -981,7 +1024,11 @@ impl PostgresCatalog {
             ],
         ];
 
-        QueryResult { columns, column_types, rows }
+        QueryResult {
+            columns,
+            column_types,
+            rows,
+        }
     }
 
     pub fn query_pg_index(&self) -> QueryResult {
@@ -1009,24 +1056,42 @@ impl PostgresCatalog {
         ];
 
         let column_types = vec![
-            SqlType::Integer, SqlType::Integer, SqlType::Integer, SqlType::Integer,
-            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean, SqlType::Boolean,
-            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean, SqlType::Boolean,
-            SqlType::Boolean, SqlType::Boolean, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
         ];
 
         let mut rows = Vec::new();
-        
+
         // Create indexes for primary keys
         for pg_class in &self.pg_class {
-            if pg_class.relkind == 'r' { // regular table
+            if pg_class.relkind == 'r' {
+                // regular table
                 // Check if this table has a primary key
-                let pk_attrs: Vec<i16> = self.pg_attribute.iter()
+                let pk_attrs: Vec<i16> = self
+                    .pg_attribute
+                    .iter()
                     .filter(|attr| attr.attrelid == pg_class.oid && attr.attnotnull)
                     .map(|attr| attr.attnum)
                     .collect();
-                
+
                 if !pk_attrs.is_empty() {
                     let index_oid = pg_class.oid + 10000; // Generate index OID
                     rows.push(vec![
@@ -1044,7 +1109,13 @@ impl PostgresCatalog {
                         Value::Boolean(true),
                         Value::Boolean(true),
                         Value::Boolean(false),
-                        Value::Text(pk_attrs.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" ")),
+                        Value::Text(
+                            pk_attrs
+                                .iter()
+                                .map(|a| a.to_string())
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        ),
                         Value::Text("0".to_string()),
                         Value::Text("1978".to_string()), // btree opclass
                         Value::Text("0".to_string()),
@@ -1055,7 +1126,11 @@ impl PostgresCatalog {
             }
         }
 
-        QueryResult { columns, column_types, rows }
+        QueryResult {
+            columns,
+            column_types,
+            rows,
+        }
     }
 
     pub fn query_pg_constraint(&self) -> QueryResult {
@@ -1088,66 +1163,138 @@ impl PostgresCatalog {
         ];
 
         let column_types = vec![
-            SqlType::Integer, SqlType::Text, SqlType::Integer, SqlType::Char(1),
-            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean, SqlType::Integer,
-            SqlType::Integer, SqlType::Integer, SqlType::Integer, SqlType::Integer,
-            SqlType::Char(1), SqlType::Char(1), SqlType::Char(1), SqlType::Boolean,
-            SqlType::Integer, SqlType::Boolean, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Integer,
+            SqlType::Char(1),
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Char(1),
+            SqlType::Char(1),
+            SqlType::Char(1),
+            SqlType::Boolean,
+            SqlType::Integer,
+            SqlType::Boolean,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
         ];
 
         // Return the actual stored constraints from self.pg_constraint
-        let rows = self.pg_constraint.iter().map(|con| {
-            vec![
-                Value::Integer(con.oid as i64),
-                Value::Text(con.conname.clone()),
-                Value::Integer(con.connamespace as i64),
-                Value::Text(con.contype.to_string()),
-                Value::Boolean(con.condeferrable),
-                Value::Boolean(con.condeferred),
-                Value::Boolean(con.convalidated),
-                Value::Integer(con.conrelid as i64),
-                Value::Integer(con.contypid as i64),
-                Value::Integer(con.conindid as i64),
-                Value::Integer(con.conparentid as i64),
-                Value::Integer(con.confrelid as i64),
-                Value::Text(con.confupdtype.to_string()),
-                Value::Text(con.confdeltype.to_string()),
-                Value::Text(con.confmatchtype.to_string()),
-                Value::Boolean(con.conislocal),
-                Value::Integer(con.coninhcount as i64),
-                Value::Boolean(con.connoinherit),
-                Value::Text(format!("{{{}}}", con.conkey.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(","))),
-                if con.confkey.is_empty() { 
-                    Value::Null 
-                } else { 
-                    Value::Text(format!("{{{}}}", con.confkey.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",")))
-                },
-                if con.conpfeqop.is_empty() { 
-                    Value::Null 
-                } else { 
-                    Value::Text(format!("{{{}}}", con.conpfeqop.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",")))
-                },
-                if con.conppeqop.is_empty() { 
-                    Value::Null 
-                } else { 
-                    Value::Text(format!("{{{}}}", con.conppeqop.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",")))
-                },
-                if con.conffeqop.is_empty() { 
-                    Value::Null 
-                } else { 
-                    Value::Text(format!("{{{}}}", con.conffeqop.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",")))
-                },
-                if con.conexclop.is_empty() { 
-                    Value::Null 
-                } else { 
-                    Value::Text(format!("{{{}}}", con.conexclop.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",")))
-                },
-                con.conbin.as_ref().map(|s| Value::Text(s.clone())).unwrap_or(Value::Null),
-            ]
-        }).collect();
+        let rows = self
+            .pg_constraint
+            .iter()
+            .map(|con| {
+                vec![
+                    Value::Integer(con.oid as i64),
+                    Value::Text(con.conname.clone()),
+                    Value::Integer(con.connamespace as i64),
+                    Value::Text(con.contype.to_string()),
+                    Value::Boolean(con.condeferrable),
+                    Value::Boolean(con.condeferred),
+                    Value::Boolean(con.convalidated),
+                    Value::Integer(con.conrelid as i64),
+                    Value::Integer(con.contypid as i64),
+                    Value::Integer(con.conindid as i64),
+                    Value::Integer(con.conparentid as i64),
+                    Value::Integer(con.confrelid as i64),
+                    Value::Text(con.confupdtype.to_string()),
+                    Value::Text(con.confdeltype.to_string()),
+                    Value::Text(con.confmatchtype.to_string()),
+                    Value::Boolean(con.conislocal),
+                    Value::Integer(con.coninhcount as i64),
+                    Value::Boolean(con.connoinherit),
+                    Value::Text(format!(
+                        "{{{}}}",
+                        con.conkey
+                            .iter()
+                            .map(|k| k.to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    )),
+                    if con.confkey.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::Text(format!(
+                            "{{{}}}",
+                            con.confkey
+                                .iter()
+                                .map(|k| k.to_string())
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        ))
+                    },
+                    if con.conpfeqop.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::Text(format!(
+                            "{{{}}}",
+                            con.conpfeqop
+                                .iter()
+                                .map(|k| k.to_string())
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        ))
+                    },
+                    if con.conppeqop.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::Text(format!(
+                            "{{{}}}",
+                            con.conppeqop
+                                .iter()
+                                .map(|k| k.to_string())
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        ))
+                    },
+                    if con.conffeqop.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::Text(format!(
+                            "{{{}}}",
+                            con.conffeqop
+                                .iter()
+                                .map(|k| k.to_string())
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        ))
+                    },
+                    if con.conexclop.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::Text(format!(
+                            "{{{}}}",
+                            con.conexclop
+                                .iter()
+                                .map(|k| k.to_string())
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        ))
+                    },
+                    con.conbin
+                        .as_ref()
+                        .map(|s| Value::Text(s.clone()))
+                        .unwrap_or(Value::Null),
+                ]
+            })
+            .collect();
 
-        QueryResult { columns, column_types, rows }
+        QueryResult {
+            columns,
+            column_types,
+            rows,
+        }
     }
 
     pub fn query_pg_settings(&self) -> QueryResult {
@@ -1166,41 +1313,139 @@ impl PostgresCatalog {
         ];
 
         let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Text, SqlType::Text, SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
         ];
 
         // Common settings that clients often query
         let settings = vec![
-            ("server_version", "14.0", "", "Reporting", "Server version", "internal", "string", "default"),
-            ("server_encoding", "UTF8", "", "Client Connection", "Server encoding", "internal", "string", "default"),
-            ("client_encoding", "UTF8", "", "Client Connection", "Client encoding", "user", "string", "default"),
-            ("DateStyle", "ISO, MDY", "", "Client Connection", "Date style", "user", "string", "default"),
-            ("TimeZone", "UTC", "", "Client Connection", "Time zone", "user", "string", "default"),
-            ("search_path", "\"$user\", public", "", "Client Connection", "Schema search path", "user", "string", "default"),
-            ("max_connections", "100", "", "Connections", "Maximum connections", "postmaster", "integer", "default"),
-            ("shared_buffers", "128MB", "MB", "Memory", "Shared buffers", "postmaster", "integer", "default"),
-            ("work_mem", "4MB", "MB", "Memory", "Work memory", "user", "integer", "default"),
+            (
+                "server_version",
+                "14.0",
+                "",
+                "Reporting",
+                "Server version",
+                "internal",
+                "string",
+                "default",
+            ),
+            (
+                "server_encoding",
+                "UTF8",
+                "",
+                "Client Connection",
+                "Server encoding",
+                "internal",
+                "string",
+                "default",
+            ),
+            (
+                "client_encoding",
+                "UTF8",
+                "",
+                "Client Connection",
+                "Client encoding",
+                "user",
+                "string",
+                "default",
+            ),
+            (
+                "DateStyle",
+                "ISO, MDY",
+                "",
+                "Client Connection",
+                "Date style",
+                "user",
+                "string",
+                "default",
+            ),
+            (
+                "TimeZone",
+                "UTC",
+                "",
+                "Client Connection",
+                "Time zone",
+                "user",
+                "string",
+                "default",
+            ),
+            (
+                "search_path",
+                "\"$user\", public",
+                "",
+                "Client Connection",
+                "Schema search path",
+                "user",
+                "string",
+                "default",
+            ),
+            (
+                "max_connections",
+                "100",
+                "",
+                "Connections",
+                "Maximum connections",
+                "postmaster",
+                "integer",
+                "default",
+            ),
+            (
+                "shared_buffers",
+                "128MB",
+                "MB",
+                "Memory",
+                "Shared buffers",
+                "postmaster",
+                "integer",
+                "default",
+            ),
+            (
+                "work_mem",
+                "4MB",
+                "MB",
+                "Memory",
+                "Work memory",
+                "user",
+                "integer",
+                "default",
+            ),
         ];
 
-        let rows = settings.into_iter().map(|(name, setting, unit, category, desc, context, vartype, source)| {
-            vec![
-                Value::Text(name.to_string()),
-                Value::Text(setting.to_string()),
-                Value::Text(unit.to_string()),
-                Value::Text(category.to_string()),
-                Value::Text(desc.to_string()),
-                Value::Text(context.to_string()),
-                Value::Text(vartype.to_string()),
-                Value::Text(source.to_string()),
-                Value::Null,
-                Value::Null,
-                Value::Text(setting.to_string()),
-            ]
-        }).collect();
+        let rows = settings
+            .into_iter()
+            .map(
+                |(name, setting, unit, category, desc, context, vartype, source)| {
+                    vec![
+                        Value::Text(name.to_string()),
+                        Value::Text(setting.to_string()),
+                        Value::Text(unit.to_string()),
+                        Value::Text(category.to_string()),
+                        Value::Text(desc.to_string()),
+                        Value::Text(context.to_string()),
+                        Value::Text(vartype.to_string()),
+                        Value::Text(source.to_string()),
+                        Value::Null,
+                        Value::Null,
+                        Value::Text(setting.to_string()),
+                    ]
+                },
+            )
+            .collect();
 
-        QueryResult { columns, column_types, rows }
+        QueryResult {
+            columns,
+            column_types,
+            rows,
+        }
     }
 
     pub fn query_pg_description(&self) -> QueryResult {
@@ -1212,11 +1457,18 @@ impl PostgresCatalog {
         ];
 
         let column_types = vec![
-            SqlType::Integer, SqlType::Integer, SqlType::Integer, SqlType::Text,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Integer,
+            SqlType::Text,
         ];
 
         // Return empty for now - tables don't have descriptions
-        QueryResult { columns, column_types, rows: vec![] }
+        QueryResult {
+            columns,
+            column_types,
+            rows: vec![],
+        }
     }
 
     pub fn query_pg_roles(&self) -> QueryResult {
@@ -1237,49 +1489,76 @@ impl PostgresCatalog {
         ];
 
         let column_types = vec![
-            SqlType::Integer, SqlType::Text, SqlType::Boolean, SqlType::Boolean,
-            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean, SqlType::Boolean,
-            SqlType::Integer, SqlType::Text, SqlType::Timestamp, SqlType::Boolean,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Timestamp,
+            SqlType::Boolean,
             SqlType::Text,
         ];
 
         // Mock a single postgres superuser
-        let rows = vec![
-            vec![
-                Value::Integer(10),
-                Value::Text("postgres".to_string()),
-                Value::Boolean(true),
-                Value::Boolean(true),
-                Value::Boolean(true),
-                Value::Boolean(true),
-                Value::Boolean(true),
-                Value::Boolean(false),
-                Value::Integer(-1),
-                Value::Text("********".to_string()),
-                Value::Null,
-                Value::Boolean(true),
-                Value::Null,
-            ]
-        ];
+        let rows = vec![vec![
+            Value::Integer(10),
+            Value::Text("postgres".to_string()),
+            Value::Boolean(true),
+            Value::Boolean(true),
+            Value::Boolean(true),
+            Value::Boolean(true),
+            Value::Boolean(true),
+            Value::Boolean(false),
+            Value::Integer(-1),
+            Value::Text("********".to_string()),
+            Value::Null,
+            Value::Boolean(true),
+            Value::Null,
+        ]];
 
-        QueryResult { columns, column_types, rows }
+        QueryResult {
+            columns,
+            column_types,
+            rows,
+        }
     }
 
     // Stub implementations for other catalog tables
     pub fn query_pg_am(&self) -> QueryResult {
         QueryResult {
-            columns: vec!["oid".to_string(), "amname".to_string(), "amtype".to_string()],
+            columns: vec![
+                "oid".to_string(),
+                "amname".to_string(),
+                "amtype".to_string(),
+            ],
             column_types: vec![SqlType::Integer, SqlType::Text, SqlType::Char(1)],
             rows: vec![
-                vec![Value::Integer(403), Value::Text("btree".to_string()), Value::Text("i".to_string())],
-                vec![Value::Integer(405), Value::Text("hash".to_string()), Value::Text("i".to_string())],
+                vec![
+                    Value::Integer(403),
+                    Value::Text("btree".to_string()),
+                    Value::Text("i".to_string()),
+                ],
+                vec![
+                    Value::Integer(405),
+                    Value::Text("hash".to_string()),
+                    Value::Text("i".to_string()),
+                ],
             ],
         }
     }
 
     pub fn query_pg_operator(&self) -> QueryResult {
         QueryResult {
-            columns: vec!["oid".to_string(), "oprname".to_string(), "oprnamespace".to_string()],
+            columns: vec![
+                "oid".to_string(),
+                "oprname".to_string(),
+                "oprnamespace".to_string(),
+            ],
             column_types: vec![SqlType::Integer, SqlType::Text, SqlType::Integer],
             rows: vec![],
         }
@@ -1287,7 +1566,11 @@ impl PostgresCatalog {
 
     pub fn query_pg_cast(&self) -> QueryResult {
         QueryResult {
-            columns: vec!["oid".to_string(), "castsource".to_string(), "casttarget".to_string()],
+            columns: vec![
+                "oid".to_string(),
+                "castsource".to_string(),
+                "casttarget".to_string(),
+            ],
             column_types: vec![SqlType::Integer, SqlType::Integer, SqlType::Integer],
             rows: vec![],
         }
@@ -1295,8 +1578,18 @@ impl PostgresCatalog {
 
     pub fn query_pg_enum(&self) -> QueryResult {
         QueryResult {
-            columns: vec!["oid".to_string(), "enumtypid".to_string(), "enumsortorder".to_string(), "enumlabel".to_string()],
-            column_types: vec![SqlType::Integer, SqlType::Integer, SqlType::Float, SqlType::Text],
+            columns: vec![
+                "oid".to_string(),
+                "enumtypid".to_string(),
+                "enumsortorder".to_string(),
+                "enumlabel".to_string(),
+            ],
+            column_types: vec![
+                SqlType::Integer,
+                SqlType::Integer,
+                SqlType::Float,
+                SqlType::Text,
+            ],
             rows: vec![],
         }
     }
@@ -1311,7 +1604,11 @@ impl PostgresCatalog {
 
     pub fn query_pg_trigger(&self) -> QueryResult {
         QueryResult {
-            columns: vec!["oid".to_string(), "tgrelid".to_string(), "tgname".to_string()],
+            columns: vec![
+                "oid".to_string(),
+                "tgrelid".to_string(),
+                "tgname".to_string(),
+            ],
             column_types: vec![SqlType::Integer, SqlType::Integer, SqlType::Text],
             rows: vec![],
         }
@@ -1319,7 +1616,11 @@ impl PostgresCatalog {
 
     pub fn query_pg_depend(&self) -> QueryResult {
         QueryResult {
-            columns: vec!["classid".to_string(), "objid".to_string(), "objsubid".to_string()],
+            columns: vec![
+                "classid".to_string(),
+                "objid".to_string(),
+                "objsubid".to_string(),
+            ],
             column_types: vec![SqlType::Integer, SqlType::Integer, SqlType::Integer],
             rows: vec![],
         }
@@ -1352,23 +1653,35 @@ impl PostgresCatalog {
         ];
 
         let column_types = vec![
-            SqlType::Integer, SqlType::Text, SqlType::Text,
-            SqlType::BigInt, SqlType::BigInt, SqlType::BigInt,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::BigInt,
+            SqlType::BigInt,
+            SqlType::BigInt,
         ];
 
-        let rows = self.pg_class.iter()
+        let rows = self
+            .pg_class
+            .iter()
             .filter(|c| c.relkind == 'r' && c.relnamespace == 2200) // public schema tables
-            .map(|c| vec![
-                Value::Integer(c.oid as i64),
-                Value::Text("public".to_string()),
-                Value::Text(c.relname.clone()),
-                Value::Integer(0),
-                Value::Integer(0),
-                Value::Integer(0),
-            ])
+            .map(|c| {
+                vec![
+                    Value::Integer(c.oid as i64),
+                    Value::Text("public".to_string()),
+                    Value::Text(c.relname.clone()),
+                    Value::Integer(0),
+                    Value::Integer(0),
+                    Value::Integer(0),
+                ]
+            })
             .collect();
 
-        QueryResult { columns, column_types, rows }
+        QueryResult {
+            columns,
+            column_types,
+            rows,
+        }
     }
 
     pub fn query_pg_tables(&self) -> QueryResult {
@@ -1383,17 +1696,24 @@ impl PostgresCatalog {
             "hastriggers".to_string(),
             "rowsecurity".to_string(),
         ];
-        
+
         let column_types = vec![
-            SqlType::Text, SqlType::Text, SqlType::Text, SqlType::Text,
-            SqlType::Boolean, SqlType::Boolean, SqlType::Boolean, SqlType::Boolean,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
+            SqlType::Boolean,
         ];
-        
+
         let mut rows = Vec::new();
-        
+
         // Add all user tables
         for class in &self.pg_class {
-            if class.relkind == 'r' && class.relnamespace == 2200 { // 2200 is public schema
+            if class.relkind == 'r' && class.relnamespace == 2200 {
+                // 2200 is public schema
                 rows.push(vec![
                     Value::Text("public".to_string()),
                     Value::Text(class.relname.clone()),
@@ -1406,10 +1726,14 @@ impl PostgresCatalog {
                 ]);
             }
         }
-        
-        QueryResult { columns, column_types, rows }
+
+        QueryResult {
+            columns,
+            column_types,
+            rows,
+        }
     }
-    
+
     pub fn query_pg_statio_user_tables(&self) -> QueryResult {
         // Statistics about I/O on user tables - used by SQLAlchemy
         let columns = vec![
@@ -1425,13 +1749,21 @@ impl PostgresCatalog {
             "tidx_blks_read".to_string(),
             "tidx_blks_hit".to_string(),
         ];
-        
+
         let column_types = vec![
-            SqlType::Integer, SqlType::Text, SqlType::Text,
-            SqlType::BigInt, SqlType::BigInt, SqlType::BigInt, SqlType::BigInt,
-            SqlType::BigInt, SqlType::BigInt, SqlType::BigInt, SqlType::BigInt,
+            SqlType::Integer,
+            SqlType::Text,
+            SqlType::Text,
+            SqlType::BigInt,
+            SqlType::BigInt,
+            SqlType::BigInt,
+            SqlType::BigInt,
+            SqlType::BigInt,
+            SqlType::BigInt,
+            SqlType::BigInt,
+            SqlType::BigInt,
         ];
-        
+
         let mut rows = Vec::new();
         for class in &self.pg_class {
             if class.relkind == 'r' {
@@ -1450,8 +1782,12 @@ impl PostgresCatalog {
                 ]);
             }
         }
-        
-        QueryResult { columns, column_types, rows }
+
+        QueryResult {
+            columns,
+            column_types,
+            rows,
+        }
     }
 
     fn sql_type_to_oid(&self, sql_type: &SqlType) -> u32 {

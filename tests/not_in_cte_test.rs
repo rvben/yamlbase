@@ -15,7 +15,7 @@ async fn test_not_in_cte_simple() {
         "sf_project_allocations".to_string(),
         vec![
             Column {
-                name: "sap_project_id".to_string(),
+                name: "project_id".to_string(),
                 sql_type: SqlType::Varchar(50),
                 primary_key: false,
                 nullable: false,
