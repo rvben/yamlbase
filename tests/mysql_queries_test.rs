@@ -60,25 +60,35 @@ fn test_mysql_system_variables() {
         let mut stream = _mysql_connect_and_auth(&server, "dbadmin", "securepass123");
 
         // Test system variables
-        _mysql_test_query(&mut stream, "SELECT @@version", vec!["5.7.0-yamlbase"]);
-        _mysql_test_query(&mut stream, "SELECT @@VERSION", vec!["5.7.0-yamlbase"]);
+        _mysql_test_query(&mut stream, "SELECT @@version", vec!["8.0.35-yamlbase"]);
+        _mysql_test_query(&mut stream, "SELECT @@VERSION", vec!["8.0.35-yamlbase"]);
         _mysql_test_query(
             &mut stream,
             "SELECT @@version_comment",
-            vec!["YamlBase Server"],
+            vec!["yamlbase MySQL-compatible server"],
         );
         _mysql_test_query(&mut stream, "SELECT @@protocol_version", vec!["10"]);
 
+        _mysql_test_query(
+            &mut stream,
+            "SELECT @@SESSION.version",
+            vec!["8.0.35-yamlbase"],
+        );
+        _mysql_test_query(
+            &mut stream,
+            "SELECT '@@version', 'it''s literal', @@version",
+            vec!["@@version", "it's literal", "8.0.35-yamlbase"],
+        );
         // Mixed queries
         _mysql_test_query(
             &mut stream,
             "SELECT 1, @@version",
-            vec!["1", "5.7.0-yamlbase"],
+            vec!["1", "8.0.35-yamlbase"],
         );
         _mysql_test_query(
             &mut stream,
             "SELECT @@version, @@version_comment",
-            vec!["5.7.0-yamlbase", "YamlBase Server"],
+            vec!["8.0.35-yamlbase", "yamlbase MySQL-compatible server"],
         );
     });
 
@@ -183,3 +193,98 @@ fn test_mysql_limit_queries() {
 // Aggregate functions are not implemented in yamlbase (by design - it's a read-only test database)
 // #[test]
 // fn test_mysql_aggregate_functions() { ... }
+
+#[test]
+fn test_result_boundaries_for_legacy_and_modern_clients() {
+    use common::{_mysql_connect_with_eof, _mysql_test_query_with_eof};
+    let server = TestServer::start_mysql("examples/database_with_auth.yaml");
+    for deprecate_eof in [false, true] {
+        let mut stream =
+            _mysql_connect_with_eof(&server, "dbadmin", "securepass123", deprecate_eof);
+        for (query, expected) in [
+            ("SELECT ''", vec![""]),
+            ("SELECT NULL", vec!["NULL"]),
+            (
+                "SELECT username FROM users ORDER BY id",
+                vec!["alice", "bob"],
+            ),
+            ("SELECT id FROM users WHERE id = -1", vec![]),
+            ("SELECT 1", vec!["1"]),
+        ] {
+            _mysql_test_query_with_eof(&mut stream, query, expected, deprecate_eof);
+        }
+    }
+}
+
+#[test]
+fn test_system_variable_column_metadata_with_mysql_client() {
+    use mysql::prelude::Queryable;
+    let server = TestServer::start_mysql("examples/database_with_auth.yaml");
+    let options = mysql::OptsBuilder::default()
+        .ip_or_hostname(Some("127.0.0.1"))
+        .tcp_port(server.port)
+        .user(Some("dbadmin"))
+        .pass(Some("securepass123"))
+        .prefer_socket(false);
+    let mut connection = mysql::Conn::new(options).unwrap();
+    connection
+        .query_drop("SET @@session.autocommit = 0")
+        .unwrap();
+    let autocommit: String = connection
+        .query_first("SELECT @@session.autocommit")
+        .unwrap()
+        .unwrap();
+    assert_eq!(autocommit, "0");
+    for invalid in [
+        "SELECT @@version'",
+        "/* @@version */",
+        "SELECT @@version; SELECT 1",
+    ] {
+        let error = connection
+            .query_iter(invalid)
+            .expect_err("Malformed or multiple statements must return ERR");
+        assert!(
+            matches!(error, mysql::Error::MySqlError(ref server) if server.code == 1064),
+            "{error}"
+        );
+        let version: String = connection.query_first("SELECT @@version").unwrap().unwrap();
+        assert_eq!(version, "8.0.35-yamlbase");
+    }
+    let result = connection
+        .query_iter("SELECT 1 AS literal, @@version, '@@version' AS text")
+        .unwrap();
+    let names: Vec<_> = result
+        .columns()
+        .as_ref()
+        .iter()
+        .map(|column| column.name_str().into_owned())
+        .collect();
+    assert_eq!(names, ["literal", "@@version", "text"]);
+    let rows: Vec<mysql::Row> = result.map(Result::unwrap).collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        mysql::from_row::<(i64, String, String)>(rows.into_iter().next().unwrap()),
+        (1, "8.0.35-yamlbase".into(), "@@version".into())
+    );
+}
+
+#[test]
+fn test_ordering_by_source_columns_and_projection_aliases() {
+    let server = TestServer::start_mysql("examples/database_with_auth.yaml");
+    let mut stream = _mysql_connect_and_auth(&server, "dbadmin", "securepass123");
+    _mysql_test_query(
+        &mut stream,
+        "SELECT username AS id FROM users ORDER BY id DESC LIMIT 1",
+        vec!["bob"],
+    );
+    _mysql_test_query(
+        &mut stream,
+        "SELECT username FROM users ORDER BY username ASC, id DESC",
+        vec!["alice", "bob"],
+    );
+    _mysql_test_query(
+        &mut stream,
+        "SELECT username FROM users ORDER BY id DESC, username ASC",
+        vec!["bob", "alice"],
+    );
+}

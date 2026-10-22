@@ -113,6 +113,9 @@ impl MySqlProtocol {
         let response_packet = self.read_packet(&mut stream, &mut state).await?;
         let (username, auth_response, _database, client_plugin) =
             self.parse_handshake_response(&response_packet)?;
+        // Only use capabilities supported by both sides. The parser above
+        // validates the handshake length before reading these flags.
+        state.capabilities &= u32::from_le_bytes(response_packet[..4].try_into().unwrap());
         state.client_auth_plugin = client_plugin;
 
         // Simple authentication check
@@ -412,7 +415,7 @@ impl MySqlProtocol {
         pos += auth_len;
 
         // Database (optional, null-terminated)
-        let database = if pos < packet.len() {
+        let database = if client_flags & CLIENT_CONNECT_WITH_DB != 0 && pos < packet.len() {
             let db_end = packet[pos..]
                 .iter()
                 .position(|&b| b == 0)
@@ -432,13 +435,13 @@ impl MySqlProtocol {
             None
         };
 
-        // Skip database name if present
-        if let Some(ref db) = database {
-            pos += db.len() + 1;
+        // Even an empty database consumes its terminating NUL when requested.
+        if client_flags & CLIENT_CONNECT_WITH_DB != 0 && pos < packet.len() {
+            pos += database.as_ref().map_or(0, String::len) + 1;
         }
 
         // Try to read auth plugin name if present
-        let auth_plugin = if pos < packet.len() {
+        let auth_plugin = if client_flags & CLIENT_PLUGIN_AUTH != 0 && pos < packet.len() {
             let plugin_end = packet[pos..]
                 .iter()
                 .position(|&b| b == 0)
@@ -482,7 +485,14 @@ impl MySqlProtocol {
             return Ok(());
         }
 
-        // Handle system variable queries first
+        // Handle SET commands
+        if let Ok(handled) = self.system_variables.handle_set_command(query_trimmed)
+            && handled
+        {
+            return self.send_ok(stream, state, 0, 0).await;
+        }
+
+        // Handle system variable reads after session SET commands
         if self
             .system_variables
             .is_system_variable_query(query_trimmed)
@@ -490,13 +500,6 @@ impl MySqlProtocol {
             return self
                 .handle_system_variable_query(stream, state, query_trimmed)
                 .await;
-        }
-
-        // Handle SET commands
-        if let Ok(handled) = self.system_variables.handle_set_command(query_trimmed)
-            && handled
-        {
-            return self.send_ok(stream, state, 0, 0).await;
         }
 
         // Handle MySQL-specific SHOW commands
@@ -632,26 +635,106 @@ impl MySqlProtocol {
             let result = self.system_variables.handle_show_variables(pattern);
             self.send_query_result(stream, state, &result).await
         } else if query.contains("@@") {
-            // Handle SELECT @@variable queries
-            use regex::Regex;
-            let re = Regex::new(r"@@(\w+)").unwrap();
-            let variables: Vec<&str> = re.find_iter(query).map(|m| m.as_str()).collect();
-
-            if variables.len() == 1 {
-                let var_name = variables[0].trim_start_matches("@@");
-                let result = self.system_variables.handle_variable_query(var_name);
-                self.send_query_result(stream, state, &result).await
-            } else if variables.len() > 1 {
-                let var_names: Vec<&str> = variables
-                    .iter()
-                    .map(|v| v.trim_start_matches("@@"))
-                    .collect();
-                let result = self.system_variables.handle_multiple_variables(&var_names);
-                self.send_query_result(stream, state, &result).await
-            } else {
-                self.send_error(stream, state, 1064, "42000", "Invalid variable query")
-                    .await
+            // Substitute only unquoted variable tokens. Preserve the complete
+            // projection, expressions and literals rather than extracting just
+            // the @@ names and silently dropping other selected values.
+            use sqlparser::dialect::GenericDialect;
+            use sqlparser::tokenizer::{Token, Tokenizer};
+            let tokenized = Tokenizer::new(&GenericDialect {}, query)
+                .with_unescape(false)
+                .tokenize();
+            let tokens = match tokenized {
+                Ok(tokens) => tokens,
+                Err(error) => {
+                    return self
+                        .send_error(stream, state, 1064, "42000", &error.to_string())
+                        .await;
+                }
+            };
+            let mut tokens = tokens.into_iter().peekable();
+            let mut expanded = String::new();
+            while let Some(token) = tokens.next() {
+                if let Token::Word(word) = &token
+                    && word.quote_style.is_none()
+                    && word.value.starts_with("@@")
+                {
+                    let mut name = word.value.clone();
+                    if matches!(tokens.peek(), Some(Token::Period)) {
+                        tokens.next();
+                        if let Some(Token::Word(part)) = tokens.next() {
+                            name.push('.');
+                            name.push_str(&part.value);
+                        } else {
+                            return self
+                                .send_error(stream, state, 1064, "42000", "Invalid system variable")
+                                .await;
+                        }
+                    }
+                    let value = self
+                        .system_variables
+                        .get_variable(&name)
+                        .map_or("", String::as_str);
+                    expanded.push('\'');
+                    expanded.push_str(&value.replace('\'', "''"));
+                    expanded.push('\'');
+                } else {
+                    expanded.push_str(&token.to_string());
+                }
             }
+            let statements = match parse_sql(&self.preprocess_mysql_query(&expanded)) {
+                Ok(statements) if statements.len() == 1 => statements,
+                Ok(_) => {
+                    return self
+                        .send_error(stream, state, 1064, "42000", "Expected one SQL statement")
+                        .await;
+                }
+                Err(error) => {
+                    return self
+                        .send_error(stream, state, 1064, "42000", &error.to_string())
+                        .await;
+                }
+            };
+            // Metadata recovery is best effort; it must not reject a statement
+            // already accepted by the normal preprocessor and parser.
+            let original = sqlparser::parser::Parser::parse_sql(&GenericDialect {}, query)
+                .ok()
+                .and_then(|mut statements| statements.pop());
+            for statement in statements {
+                match self.executor.execute(&statement).await {
+                    Ok(mut result) => {
+                        // Substitution changes values, not the names of selected
+                        // expressions. Preserve aliases and @@variable metadata.
+                        if let Some(sqlparser::ast::Statement::Query(query)) = &original
+                            && let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref()
+                            && select.projection.len() == result.columns.len()
+                            && !select.projection.iter().any(|item| {
+                                matches!(
+                                    item,
+                                    sqlparser::ast::SelectItem::Wildcard(_)
+                                        | sqlparser::ast::SelectItem::QualifiedWildcard(_, _)
+                                )
+                            })
+                        {
+                            result.columns = select
+                                .projection
+                                .iter()
+                                .map(|item| match item {
+                                    sqlparser::ast::SelectItem::ExprWithAlias { alias, .. } => {
+                                        alias.value.clone()
+                                    }
+                                    other => other.to_string(),
+                                })
+                                .collect();
+                        }
+                        self.send_query_result(stream, state, &result).await?;
+                    }
+                    Err(error) => {
+                        self.send_error(stream, state, 1064, "42000", &error.to_string())
+                            .await?
+                    }
+                }
+            }
+            Ok(())
         } else {
             self.send_error(
                 stream,
@@ -1363,7 +1446,7 @@ impl MySqlProtocol {
         if (state.capabilities & CLIENT_DEPRECATE_EOF) != 0 {
             // Send OK packet instead of EOF
             let mut ok_packet = BytesMut::new();
-            ok_packet.put_u8(0x00); // OK packet marker
+            ok_packet.put_u8(0xfe); // Result-set OK marker with CLIENT_DEPRECATE_EOF
             ok_packet.put_u8(0x00); // affected rows (length-encoded)
             ok_packet.put_u8(0x00); // last insert id (length-encoded)
             ok_packet.put_u16_le(SERVER_STATUS_AUTOCOMMIT); // status flags
