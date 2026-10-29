@@ -11,6 +11,11 @@ fn get_yamlbase_command() -> (String, Vec<String>) {
         return (binary_path, vec![]);
     }
 
+    // Use the binary Cargo built for this integration test.
+    if let Some(binary_path) = option_env!("CARGO_BIN_EXE_yamlbase") {
+        return (binary_path.to_string(), vec![]);
+    }
+
     // Check for pre-built binaries
     let release_binary = if cfg!(windows) {
         "target/release/yamlbase.exe"
@@ -39,6 +44,7 @@ fn get_yamlbase_command() -> (String, Vec<String>) {
 struct TestServer {
     process: Child,
     port: u16,
+    _temp_file: NamedTempFile,
 }
 
 impl TestServer {
@@ -66,24 +72,26 @@ impl TestServer {
 
         let process = Command::new(&cmd)
             .args(&args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
             .spawn()
             .expect("Failed to start yamlbase server");
 
-        // Wait for server to start
-        wait_for_postgres_port(port);
-
-        // Keep the temp file alive
-        std::mem::forget(temp_file);
-
-        TestServer { process, port }
+        // Own the child before waiting so startup failure also stops/reaps it.
+        let mut server = TestServer {
+            process,
+            port,
+            _temp_file: temp_file,
+        };
+        wait_for_postgres_port(&mut server.process, port);
+        server
     }
 }
 
 impl Drop for TestServer {
     fn drop(&mut self) {
         let _ = self.process.kill();
+        let _ = self.process.wait();
     }
 }
 
@@ -94,9 +102,14 @@ fn get_free_port() -> u16 {
     port
 }
 
-fn wait_for_postgres_port(port: u16) {
+fn wait_for_postgres_port(process: &mut Child, port: u16) {
     println!("Waiting for PostgreSQL server to start on port {port}");
     for i in 1..=30 {
+        if let Some(status) = process.try_wait().expect("Could not inspect test server") {
+            panic!(
+                "Test server exited with {status} before opening port {port}; see server stderr"
+            );
+        }
         match std::net::TcpStream::connect(format!("127.0.0.1:{port}")) {
             Ok(_) => {
                 println!("Successfully connected after {i} attempts");
