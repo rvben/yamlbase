@@ -14,6 +14,9 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY benches ./benches
 
+# Keep CI builds within the small private runner budget
+ARG CARGO_BUILD_JOBS=1
+
 # Build the application
 RUN cargo build --release
 
