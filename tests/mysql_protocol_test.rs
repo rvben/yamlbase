@@ -12,6 +12,11 @@ fn get_yamlbase_command() -> (String, Vec<String>) {
         return (binary_path, vec![]);
     }
 
+    // Use the binary Cargo built for this integration test.
+    if let Some(binary_path) = option_env!("CARGO_BIN_EXE_yamlbase") {
+        return (binary_path.to_string(), vec![]);
+    }
+
     // Check for pre-built binaries
     let release_binary = if cfg!(windows) {
         "target/release/yamlbase.exe"

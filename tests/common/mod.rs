@@ -21,6 +21,12 @@ fn get_yamlbase_command() -> (String, Vec<String>) {
         return (binary_path, vec![]);
     }
 
+    // Cargo supplies the binary built for these integration tests, including
+    // custom target directories. Avoid a stale release binary or nested build.
+    if let Some(binary_path) = option_env!("CARGO_BIN_EXE_yamlbase") {
+        return (binary_path.to_string(), vec![]);
+    }
+
     // Check for pre-built binaries
     let release_binary = if cfg!(windows) {
         "target/release/yamlbase.exe"
@@ -63,14 +69,23 @@ fn get_free_port() -> u16 {
 }
 
 /// Wait for a port to be available
-fn wait_for_port(port: u16, timeout: Duration) -> bool {
+fn wait_for_port(process: &mut Child, port: u16, timeout: Duration) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed() < timeout {
+        if let Some(status) = process.try_wait().expect("Could not inspect test server") {
+            panic!(
+                "Test server exited with {status} before opening port {port}; see server stderr"
+            );
+        }
         if TcpStream::connect(format!("127.0.0.1:{}", port)).is_ok() {
             return true;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    // Child::drop does not terminate a process. Startup failures must not leak
+    // a server or nested Cargo invocation into subsequent tests.
+    let _ = process.kill();
+    let _ = process.wait();
     panic!(
         "Server failed to start on port {} within {:?}",
         port, timeout
@@ -100,15 +115,15 @@ impl TestServer {
             port.to_string(),
         ]);
 
-        let process = Command::new(&cmd)
+        let mut process = Command::new(&cmd)
             .args(&args)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
             .spawn()
             .expect("Failed to start server");
 
         // Wait for server to be ready
-        wait_for_port(port, Duration::from_secs(10));
+        wait_for_port(&mut process, port, Duration::from_secs(10));
 
         let config = Arc::new(Config {
             file: PathBuf::from(yaml_file),
@@ -149,15 +164,15 @@ impl TestServer {
             port.to_string(),
         ]);
 
-        let process = Command::new(&cmd)
+        let mut process = Command::new(&cmd)
             .args(&args)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
             .spawn()
             .expect("Failed to start server");
 
         // Wait for server to be ready
-        wait_for_port(port, Duration::from_secs(10));
+        wait_for_port(&mut process, port, Duration::from_secs(10));
 
         let config = Arc::new(Config {
             file: PathBuf::from(yaml_file),
@@ -277,15 +292,15 @@ impl TestServer {
                 port.to_string(),
             ]);
 
-            let process = Command::new(&cmd)
+            let mut process = Command::new(&cmd)
                 .args(&args)
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .stderr(std::process::Stdio::inherit())
                 .spawn()
                 .expect("Failed to start server");
 
             // Wait for server to be ready
-            wait_for_port(port, Duration::from_secs(10));
+            wait_for_port(&mut process, port, Duration::from_secs(10));
 
             let config = Arc::new(Config {
                 file: PathBuf::from(yaml_path),
