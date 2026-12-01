@@ -14,16 +14,16 @@ jobs:
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.rust }})
     runs-on: ${{ matrix.runner || matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-14' && 45 || 90 }}
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 45 || 90 }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-14]
+        os: [ubuntu-latest, windows-latest, macos-15]
         rust: [stable, beta, nightly]
         include:
           - os: ubuntu-latest
             runner: [self-hosted, Linux, X64, yamlbase-x64-ci]
-          - os: macos-14
+          - os: macos-15
             runner: [self-hosted, macOS, ARM64, yamlbase-macos-ci]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -43,7 +43,7 @@ jobs:
           mysql --version
 
       - name: Verify provisioned PostgreSQL client (macOS)
-        if: matrix.os == 'macos-14'
+        if: matrix.os == 'macos-15'
         run: psql --version
 
       - name: Install PostgreSQL client (Windows)
