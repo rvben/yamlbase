@@ -10,6 +10,7 @@ use crate::config::Config;
 use crate::database::{Storage, Value};
 use crate::protocol::mysql_binary::MySqlBinaryProtocol;
 use crate::protocol::mysql_caching_sha2::{CACHING_SHA2_PLUGIN_NAME, CachingSha2Auth};
+use crate::protocol::mysql_errors::mysql_error_for;
 use crate::protocol::mysql_information_schema::MySqlInformationSchema;
 use crate::protocol::mysql_system::MySqlSystemVariables;
 use crate::sql::{QueryExecutor, SqlDialect, mysql_scalar, parse_sql_with_dialect};
@@ -222,8 +223,15 @@ impl MySqlProtocol {
 
                     if let Err(e) = self.handle_query(&mut stream, &mut state, query).await {
                         warn!("Error handling query '{}': {}", query, e);
+                        let err = mysql_error_for(&e);
                         let _ = self
-                            .send_error(&mut stream, &mut state, 1146, "42S02", &e.to_string())
+                            .send_error(
+                                &mut stream,
+                                &mut state,
+                                err.code,
+                                err.sql_state,
+                                &err.message,
+                            )
                             .await;
                     }
                 }
@@ -571,7 +579,8 @@ impl MySqlProtocol {
                 }
                 Err(e) => {
                     debug!("Query execution error: {}", e);
-                    self.send_error(stream, state, 1146, "42S02", &e.to_string())
+                    let err = mysql_error_for(&e);
+                    self.send_error(stream, state, err.code, err.sql_state, &err.message)
                         .await?;
                 }
             }
