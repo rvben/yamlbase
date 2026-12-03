@@ -1,0 +1,25 @@
+name: Dependency health
+
+on:
+  schedule:
+    - cron: "26 7 * * 4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  packages: read
+  pull-requests: read
+
+jobs:
+  update:
+    uses: rvben/upd/.github/workflows/dependency-health.yml@b52729696fb652040b2fa73f81bcb06f1bcf7ca0 # v0.18.8
+    with:
+      langs: rust
+      paths: Cargo.toml
+      allowed-paths: Cargo.toml Cargo.lock
+      lock: true
+      max-bump: minor
+      validation-command: make ci
+      auto-merge: true
+      merge-method: squash
