@@ -1,5 +1,6 @@
+use std::io::Write;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 use tempfile::NamedTempFile;
@@ -126,7 +127,7 @@ fn wait_for_postgres_port(process: &mut Child, port: u16) {
 }
 
 fn execute_query(port: u16, query: &str) -> String {
-    let output = Command::new("psql")
+    let mut client = Command::new("psql")
         .args([
             "-h",
             "localhost",
@@ -138,12 +139,19 @@ fn execute_query(port: u16, query: &str) -> String {
             "test_db",
             "-t", // Tuples only (no headers)
             "-A", // Unaligned output (no column padding)
-            "-c",
-            query,
+            "--no-psqlrc",
+            "--set=ON_ERROR_STOP=1",
         ])
         .env("PGPASSWORD", "password")
-        .output()
+        .env("PGCLIENTENCODING", "UTF8")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("Failed to execute psql");
+    // Feed UTF-8 bytes directly so psql receives the same SQL on Windows.
+    let write_result = writeln!(client.stdin.take().expect("Missing psql stdin"), "{query};");
+    let output = client.wait_with_output().expect("Could not wait for psql");
 
     if !output.status.success() {
         panic!(
@@ -152,6 +160,7 @@ fn execute_query(port: u16, query: &str) -> String {
         );
     }
 
+    write_result.expect("Could not write SQL to psql");
     String::from_utf8(output.stdout)
         .expect("Invalid UTF-8 in psql output")
         .trim()
@@ -196,6 +205,9 @@ tables:
 
     let result = execute_query(server.port, "SELECT POSITION('World', 'Hello World')");
     assert_eq!(result, "7");
+
+    let result = execute_query(server.port, "SELECT '🎉🎊🎈'");
+    assert_eq!(result, "🎉🎊🎈");
 
     let result = execute_query(server.port, "SELECT POSITION('🎊', '🎉🎊🎈')");
     assert_eq!(result, "2"); // Character position
