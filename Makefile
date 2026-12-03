@@ -42,6 +42,10 @@ test-integration:
 test-no-features:
 	cargo test --lib --bins --no-default-features --verbose
 
+.PHONY: install-psql-windows
+install-psql-windows:
+	pwsh -NoProfile -File scripts/install-psql-windows.ps1
+
 # Run tests with coverage (excluding integration tests that spawn servers)
 coverage:
 	cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info \
