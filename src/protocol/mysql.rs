@@ -1493,6 +1493,10 @@ impl MySqlProtocol {
             self.information_schema.query_schemata(Some(query))
         } else if query_upper.contains("INFORMATION_SCHEMA.KEY_COLUMN_USAGE") {
             self.information_schema.query_key_column_usage(Some(query))
+        } else if query_upper.contains("INFORMATION_SCHEMA.TABLE_CONSTRAINTS") {
+            self.information_schema.query_table_constraints(Some(query))
+        } else if query_upper.contains("INFORMATION_SCHEMA.STATISTICS") {
+            self.information_schema.query_statistics(Some(query))
         } else {
             // For unhandled information_schema queries, return empty result
             crate::sql::executor::QueryResult {

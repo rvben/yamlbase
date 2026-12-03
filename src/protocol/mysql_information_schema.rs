@@ -613,6 +613,169 @@ impl MySqlInformationSchema {
     }
 
     /// Query INFORMATION_SCHEMA.KEY_COLUMN_USAGE for foreign keys
+    /// Columns of `table_name` that are part of its primary key, in ordinal order.
+    fn primary_key_columns<'a>(
+        &'a self,
+        table_name: &'a str,
+    ) -> impl Iterator<Item = &'a ColumnInfo> {
+        self.columns
+            .iter()
+            .filter(move |c| c.table_name == table_name && c.column_key == "PRI")
+    }
+
+    fn project(&self, result: QueryResult, query: Option<&str>) -> QueryResult {
+        match self.extract_selected_columns(query) {
+            Some(selected) => self.filter_columns(result, &selected),
+            None => result,
+        }
+    }
+
+    /// Query INFORMATION_SCHEMA.TABLE_CONSTRAINTS (primary and foreign keys)
+    pub fn query_table_constraints(&self, query: Option<&str>) -> QueryResult {
+        let columns = [
+            "CONSTRAINT_CATALOG",
+            "CONSTRAINT_SCHEMA",
+            "CONSTRAINT_NAME",
+            "TABLE_SCHEMA",
+            "TABLE_NAME",
+            "CONSTRAINT_TYPE",
+            "ENFORCED",
+        ]
+        .map(String::from)
+        .to_vec();
+
+        let column_types = vec![
+            SqlType::Varchar(512),
+            SqlType::Varchar(64),
+            SqlType::Varchar(64),
+            SqlType::Varchar(64),
+            SqlType::Varchar(64),
+            SqlType::Varchar(64),
+            SqlType::Varchar(3),
+        ];
+
+        let constraint_row = |name: String, table: &str, kind: &str| {
+            vec![
+                Value::Text("def".to_string()),
+                Value::Text("public".to_string()),
+                Value::Text(name),
+                Value::Text("public".to_string()),
+                Value::Text(table.to_string()),
+                Value::Text(kind.to_string()),
+                Value::Text("YES".to_string()),
+            ]
+        };
+
+        let mut rows = Vec::new();
+        for table in &self.tables {
+            if self.primary_key_columns(&table.table_name).next().is_some() {
+                rows.push(constraint_row(
+                    "PRIMARY".to_string(),
+                    &table.table_name,
+                    "PRIMARY KEY",
+                ));
+            }
+        }
+        for fk in &self.foreign_keys {
+            rows.push(constraint_row(
+                format!("fk_{}_{}", fk.table_name, fk.column_name),
+                &fk.table_name,
+                "FOREIGN KEY",
+            ));
+        }
+
+        self.project(
+            QueryResult {
+                columns,
+                column_types,
+                rows,
+            },
+            query,
+        )
+    }
+
+    /// Query INFORMATION_SCHEMA.STATISTICS (one row per primary key column)
+    pub fn query_statistics(&self, query: Option<&str>) -> QueryResult {
+        let columns = [
+            "TABLE_CATALOG",
+            "TABLE_SCHEMA",
+            "TABLE_NAME",
+            "NON_UNIQUE",
+            "INDEX_SCHEMA",
+            "INDEX_NAME",
+            "SEQ_IN_INDEX",
+            "COLUMN_NAME",
+            "COLLATION",
+            "CARDINALITY",
+            "SUB_PART",
+            "PACKED",
+            "NULLABLE",
+            "INDEX_TYPE",
+            "COMMENT",
+            "INDEX_COMMENT",
+            "IS_VISIBLE",
+            "EXPRESSION",
+        ]
+        .map(String::from)
+        .to_vec();
+
+        let column_types = vec![
+            SqlType::Varchar(512),
+            SqlType::Varchar(64),
+            SqlType::Varchar(64),
+            SqlType::Integer,
+            SqlType::Varchar(64),
+            SqlType::Varchar(64),
+            SqlType::Integer,
+            SqlType::Varchar(64),
+            SqlType::Varchar(1),
+            SqlType::BigInt,
+            SqlType::BigInt,
+            SqlType::Varchar(10),
+            SqlType::Varchar(3),
+            SqlType::Varchar(16),
+            SqlType::Varchar(16),
+            SqlType::Varchar(1024),
+            SqlType::Varchar(3),
+            SqlType::Text,
+        ];
+
+        let mut rows = Vec::new();
+        for table in &self.tables {
+            for (seq, col) in self.primary_key_columns(&table.table_name).enumerate() {
+                rows.push(vec![
+                    Value::Text("def".to_string()),
+                    Value::Text("public".to_string()),
+                    Value::Text(table.table_name.clone()),
+                    Value::Integer(0),
+                    Value::Text("public".to_string()),
+                    Value::Text("PRIMARY".to_string()),
+                    Value::Integer(seq as i64 + 1),
+                    Value::Text(col.column_name.clone()),
+                    Value::Text("A".to_string()),
+                    Value::Integer(table.table_rows),
+                    Value::Null,
+                    Value::Null,
+                    Value::Text(String::new()),
+                    Value::Text("BTREE".to_string()),
+                    Value::Text(String::new()),
+                    Value::Text(String::new()),
+                    Value::Text("YES".to_string()),
+                    Value::Null,
+                ]);
+            }
+        }
+
+        self.project(
+            QueryResult {
+                columns,
+                column_types,
+                rows,
+            },
+            query,
+        )
+    }
+
     pub fn query_key_column_usage(&self, query: Option<&str>) -> QueryResult {
         let columns = vec![
             "CONSTRAINT_CATALOG".to_string(),
