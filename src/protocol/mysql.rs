@@ -12,7 +12,7 @@ use crate::protocol::mysql_binary::MySqlBinaryProtocol;
 use crate::protocol::mysql_caching_sha2::{CACHING_SHA2_PLUGIN_NAME, CachingSha2Auth};
 use crate::protocol::mysql_information_schema::MySqlInformationSchema;
 use crate::protocol::mysql_system::MySqlSystemVariables;
-use crate::sql::{QueryExecutor, SqlDialect, parse_sql_with_dialect};
+use crate::sql::{QueryExecutor, SqlDialect, mysql_scalar, parse_sql_with_dialect};
 
 // MySQL Protocol Constants
 const PROTOCOL_VERSION: u8 = 10;
@@ -1323,7 +1323,14 @@ impl MySqlProtocol {
         let rows: Vec<Vec<String>> = result
             .rows
             .iter()
-            .map(|row| row.iter().map(|val| val.to_string()).collect())
+            .map(|row| {
+                row.iter()
+                    .map(|val| match val {
+                        Value::Json(json) => mysql_scalar::json_to_mysql_text(json),
+                        other => other.to_string(),
+                    })
+                    .collect()
+            })
             .collect();
 
         let string_rows: Vec<Vec<&str>> = rows

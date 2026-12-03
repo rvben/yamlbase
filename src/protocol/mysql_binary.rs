@@ -8,6 +8,7 @@ use tracing::debug;
 use crate::YamlBaseError;
 use crate::database::Value;
 use crate::sql::executor::QueryResult;
+use crate::sql::mysql_scalar;
 
 // MySQL Binary Protocol Commands
 const COM_STMT_PREPARE: u8 = 0x16;
@@ -469,7 +470,7 @@ impl MySqlBinaryProtocol {
                 self.put_lenenc_string(packet, &u.to_string());
             }
             Value::Json(j) => {
-                self.put_lenenc_string(packet, &j.to_string());
+                self.put_lenenc_string(packet, &mysql_scalar::json_to_mysql_text(j));
             }
         }
     }

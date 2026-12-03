@@ -13,6 +13,7 @@ use tracing::{debug, trace};
 
 use crate::YamlBaseError;
 use crate::database::{Column, Database, Storage, Table, Value};
+use crate::sql::mysql_scalar;
 
 #[derive(Clone)]
 pub struct QueryExecutor {
@@ -72,6 +73,31 @@ impl JoinedColumn {
                 crate::yaml::schema::SqlType::Text
             }
         }
+    }
+}
+
+/// Evaluate the unnamed arguments of `func` with `evaluate`.
+fn function_argument_values(
+    func: &Function,
+    mut evaluate: impl FnMut(&Expr) -> crate::Result<Value>,
+) -> crate::Result<Vec<Value>> {
+    let name = func.name.to_string();
+    match &func.args {
+        FunctionArguments::None => Ok(Vec::new()),
+        FunctionArguments::List(list) => list
+            .args
+            .iter()
+            .map(|arg| match arg {
+                FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => evaluate(expr),
+                _ => Err(YamlBaseError::Database {
+                    message: format!("{} only accepts plain expression arguments", name),
+                }),
+            })
+            .collect(),
+        FunctionArguments::Subquery(_) => Err(YamlBaseError::NotImplemented(format!(
+            "Subquery arguments are not supported for {}",
+            name
+        ))),
     }
 }
 
@@ -294,7 +320,7 @@ impl QueryExecutor {
                             Value::Time(_) => crate::yaml::schema::SqlType::Time,
                             Value::Timestamp(_) => crate::yaml::schema::SqlType::Timestamp,
                             Value::Uuid(_) => crate::yaml::schema::SqlType::Uuid,
-                            Value::Json(_) => crate::yaml::schema::SqlType::Text,
+                            Value::Json(_) => crate::yaml::schema::SqlType::Json,
                             Value::Decimal(_) => crate::yaml::schema::SqlType::Decimal(10, 2),
                             Value::Text(_) => crate::yaml::schema::SqlType::Text,
                             Value::Null => crate::yaml::schema::SqlType::Text,
@@ -483,7 +509,7 @@ impl QueryExecutor {
                     Value::Time(_) => crate::yaml::schema::SqlType::Time,
                     Value::Timestamp(_) => crate::yaml::schema::SqlType::Timestamp,
                     Value::Uuid(_) => crate::yaml::schema::SqlType::Uuid,
-                    Value::Json(_) => crate::yaml::schema::SqlType::Text,
+                    Value::Json(_) => crate::yaml::schema::SqlType::Json,
                     Value::Decimal(_) => crate::yaml::schema::SqlType::Decimal(10, 2),
                     Value::Text(_) => crate::yaml::schema::SqlType::Text,
                     Value::Null => crate::yaml::schema::SqlType::Text,
@@ -3434,6 +3460,12 @@ impl QueryExecutor {
             .map(|ident| ident.value.to_uppercase())
             .unwrap_or_default();
 
+        if mysql_scalar::is_scalar_function(&func_name) {
+            let args =
+                function_argument_values(func, |expr| self.get_expr_value(expr, row, table))?;
+            return mysql_scalar::evaluate(&func_name, &args);
+        }
+
         match func_name.as_str() {
             "ADD_MONTHS" | "LAST_DAY" => {
                 self.evaluate_date_function(func, |expr| self.get_expr_value(expr, row, table))
@@ -3607,6 +3639,64 @@ impl QueryExecutor {
                     })
                 }
             }
+            "IFNULL" => {
+                // MySQL IFNULL(expr1, expr2) - returns expr2 if expr1 is NULL, otherwise expr1
+                if let FunctionArguments::List(args) = &func.args {
+                    if args.args.len() == 2 {
+                        if let (
+                            FunctionArg::Unnamed(FunctionArgExpr::Expr(expr1)),
+                            FunctionArg::Unnamed(FunctionArgExpr::Expr(expr2)),
+                        ) = (&args.args[0], &args.args[1])
+                        {
+                            let val1 = self.get_expr_value(expr1, row, table)?;
+                            if matches!(val1, Value::Null) {
+                                self.get_expr_value(expr2, row, table)
+                            } else {
+                                Ok(val1)
+                            }
+                        } else {
+                            Err(YamlBaseError::Database {
+                                message: "Invalid arguments for IFNULL".to_string(),
+                            })
+                        }
+                    } else {
+                        Err(YamlBaseError::Database {
+                            message: "IFNULL requires exactly 2 arguments".to_string(),
+                        })
+                    }
+                } else {
+                    Err(YamlBaseError::Database {
+                        message: "IFNULL requires arguments".to_string(),
+                    })
+                }
+            }
+            "ISNULL" => {
+                // MySQL ISNULL(expr) - returns 1 if expr is NULL, 0 otherwise
+                if let FunctionArguments::List(args) = &func.args {
+                    if args.args.len() == 1 {
+                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = &args.args[0] {
+                            let val = self.get_expr_value(expr, row, table)?;
+                            Ok(Value::Integer(if matches!(val, Value::Null) {
+                                1
+                            } else {
+                                0
+                            }))
+                        } else {
+                            Err(YamlBaseError::Database {
+                                message: "Invalid argument for ISNULL".to_string(),
+                            })
+                        }
+                    } else {
+                        Err(YamlBaseError::Database {
+                            message: "ISNULL requires exactly 1 argument".to_string(),
+                        })
+                    }
+                } else {
+                    Err(YamlBaseError::Database {
+                        message: "ISNULL requires arguments".to_string(),
+                    })
+                }
+            }
             "NULLIF" => {
                 if let FunctionArguments::List(args) = &func.args {
                     if args.args.len() == 2 {
@@ -3649,6 +3739,9 @@ impl QueryExecutor {
 
                             match &str_val {
                                 Value::Text(s) => Ok(Value::Integer(s.len() as i64)),
+                                Value::Json(j) => Ok(Value::Integer(
+                                    crate::sql::mysql_scalar::json_to_mysql_text(j).len() as i64,
+                                )),
                                 Value::Null => Ok(Value::Null),
                                 _ => Err(YamlBaseError::Database {
                                     message: "LENGTH requires string argument".to_string(),
@@ -3771,6 +3864,9 @@ impl QueryExecutor {
                                     Value::Float(f) => result.push_str(&f.to_string()),
                                     Value::Double(d) => result.push_str(&d.to_string()),
                                     Value::Boolean(b) => result.push_str(&b.to_string()),
+                                    Value::Json(j) => result.push_str(
+                                        &crate::sql::mysql_scalar::json_to_mysql_text(&j),
+                                    ),
                                     Value::Null => return Ok(Value::Null), // CONCAT returns NULL if any argument is NULL
                                     _ => result.push_str(&val.to_string()),
                                 }
@@ -5030,6 +5126,11 @@ impl QueryExecutor {
             func_parts.join(".")
         };
 
+        if mysql_scalar::is_scalar_function(&func_name) {
+            let args = function_argument_values(func, |expr| self.evaluate_constant_expr(expr))?;
+            return mysql_scalar::evaluate(&func_name, &args);
+        }
+
         match func_name.as_str() {
             "VERSION" => {
                 // PostgreSQL-compatible version string
@@ -5129,20 +5230,41 @@ impl QueryExecutor {
                     Ok(Value::Null)
                 }
             }
-            "CURRENT_DATE" => {
+            "CURRENT_DATE" | "CURDATE" => {
                 // Return current date as Date value
                 let today = chrono::Local::now().date_naive();
                 Ok(Value::Date(today))
             }
-            "CURRENT_TIMESTAMP" => {
+            "CURRENT_TIMESTAMP" | "NOW" => {
                 // Return current datetime as YYYY-MM-DD HH:MM:SS string
                 let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
                 Ok(Value::Text(now))
             }
-            "NOW" => {
-                // Return current datetime as YYYY-MM-DD HH:MM:SS string
-                let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            "CURRENT_TIME" | "CURTIME" => {
+                // MySQL CURTIME() - Return current time as HH:MM:SS string
+                let now = chrono::Local::now().format("%H:%M:%S").to_string();
                 Ok(Value::Text(now))
+            }
+            "LAST_INSERT_ID" => {
+                // MySQL LAST_INSERT_ID() - For read-only mock, always return 0
+                Ok(Value::Integer(0))
+            }
+            "CONNECTION_ID" => {
+                // MySQL CONNECTION_ID() - Return a mock connection ID
+                Ok(Value::Integer(1))
+            }
+            "DATABASE" | "SCHEMA" => {
+                // MySQL DATABASE() or SCHEMA() - the database this executor serves
+                Ok(Value::Text(self.database_name.clone()))
+            }
+            "USER" | "CURRENT_USER" | "SESSION_USER" | "SYSTEM_USER" => {
+                // MySQL user functions - Return mock user
+                Ok(Value::Text("admin@localhost".to_string()))
+            }
+            "UUID" => {
+                // MySQL UUID() - Generate a UUID
+                use uuid::Uuid;
+                Ok(Value::Text(Uuid::new_v4().to_string()))
             }
             "DATE_PART" => {
                 // DATE_PART('field', date) - PostgreSQL-style date field extraction
@@ -5430,6 +5552,11 @@ impl QueryExecutor {
 
                             match &str_val {
                                 Value::Text(s) => Ok(Value::Integer(s.chars().count() as i64)),
+                                Value::Json(j) => Ok(Value::Integer(
+                                    crate::sql::mysql_scalar::json_to_mysql_text(j)
+                                        .chars()
+                                        .count() as i64,
+                                )),
                                 Value::Null => Ok(Value::Null),
                                 _ => Err(YamlBaseError::Database {
                                     message: "LENGTH requires string argument".to_string(),
@@ -5553,6 +5680,8 @@ impl QueryExecutor {
                                 Value::Integer(i) => result.push_str(&i.to_string()),
                                 Value::Double(d) => result.push_str(&d.to_string()),
                                 Value::Boolean(b) => result.push_str(&b.to_string()),
+                                Value::Json(j) => result
+                                    .push_str(&crate::sql::mysql_scalar::json_to_mysql_text(j)),
                                 Value::Null => {
                                     has_null = true;
                                     break;
@@ -6051,10 +6180,6 @@ impl QueryExecutor {
                         message: "DATE_FORMAT requires arguments".to_string(),
                     })
                 }
-            }
-            "DATABASE" => {
-                // Return current database name
-                Ok(Value::Text(self.database_name.clone()))
             }
             "DATE" => {
                 // MySQL DATE function - extracts date part from datetime
@@ -9641,6 +9766,13 @@ impl QueryExecutor {
             .map(|ident| ident.value.to_uppercase())
             .unwrap_or_default();
 
+        if mysql_scalar::is_scalar_function(&func_name) {
+            let args = function_argument_values(func, |expr| {
+                self.get_join_expr_value(expr, row, tables, table_aliases)
+            })?;
+            return mysql_scalar::evaluate(&func_name, &args);
+        }
+
         match func_name.as_str() {
             "ADD_MONTHS" | "LAST_DAY" => self.evaluate_date_function(func, |expr| {
                 self.get_join_expr_value(expr, row, tables, table_aliases)
@@ -9862,6 +9994,9 @@ impl QueryExecutor {
 
                             match &str_val {
                                 Value::Text(s) => Ok(Value::Integer(s.len() as i64)),
+                                Value::Json(j) => Ok(Value::Integer(
+                                    crate::sql::mysql_scalar::json_to_mysql_text(j).len() as i64,
+                                )),
                                 Value::Null => Ok(Value::Null),
                                 _ => Err(YamlBaseError::Database {
                                     message: "LENGTH requires string argument".to_string(),
@@ -9995,6 +10130,9 @@ impl QueryExecutor {
                                     Value::Float(f) => result.push_str(&f.to_string()),
                                     Value::Double(d) => result.push_str(&d.to_string()),
                                     Value::Boolean(b) => result.push_str(&b.to_string()),
+                                    Value::Json(j) => result.push_str(
+                                        &crate::sql::mysql_scalar::json_to_mysql_text(&j),
+                                    ),
                                     Value::Null => return Ok(Value::Null), // CONCAT returns NULL if any argument is NULL
                                     _ => result.push_str(&val.to_string()),
                                 }

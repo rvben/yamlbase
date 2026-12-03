@@ -114,6 +114,60 @@ impl MySqlSystemVariables {
         variables.insert("no_zero_in_date".to_string(), "1".to_string());
         variables.insert("error_for_division_by_zero".to_string(), "1".to_string());
 
+        // Additional MySQL 8 variables that clients often check
+        variables.insert("have_ssl".to_string(), "DISABLED".to_string());
+        variables.insert("have_openssl".to_string(), "DISABLED".to_string());
+        variables.insert("ssl_ca".to_string(), "".to_string());
+        variables.insert("ssl_cert".to_string(), "".to_string());
+        variables.insert("ssl_key".to_string(), "".to_string());
+
+        // Authentication related
+        variables.insert(
+            "default_authentication_plugin".to_string(),
+            "caching_sha2_password".to_string(),
+        );
+
+        // Server identification
+        variables.insert("server_id".to_string(), "1".to_string());
+        variables.insert(
+            "server_uuid".to_string(),
+            "00000000-0000-0000-0000-000000000000".to_string(),
+        );
+
+        // Important for some ORMs
+        variables.insert("sql_auto_is_null".to_string(), "0".to_string());
+        variables.insert("sql_safe_updates".to_string(), "0".to_string());
+        variables.insert(
+            "sql_select_limit".to_string(),
+            "18446744073709551615".to_string(),
+        );
+        variables.insert("sql_warnings".to_string(), "1".to_string());
+
+        // Table and index limits
+        variables.insert("max_user_connections".to_string(), "0".to_string());
+        variables.insert("max_heap_table_size".to_string(), "16777216".to_string());
+        variables.insert("tmp_table_size".to_string(), "16777216".to_string());
+
+        // Thread and cache settings
+        variables.insert("thread_cache_size".to_string(), "9".to_string());
+        variables.insert("thread_stack".to_string(), "262144".to_string());
+
+        // General logging
+        variables.insert("general_log".to_string(), "OFF".to_string());
+        variables.insert(
+            "general_log_file".to_string(),
+            "/var/log/mysql/general.log".to_string(),
+        );
+        variables.insert(
+            "log_error".to_string(),
+            "/var/log/mysql/error.log".to_string(),
+        );
+        variables.insert("slow_query_log".to_string(), "OFF".to_string());
+
+        // Foreign key checks (important for migrations)
+        variables.insert("foreign_key_checks".to_string(), "1".to_string());
+        variables.insert("unique_checks".to_string(), "1".to_string());
+
         Self { variables }
     }
 
