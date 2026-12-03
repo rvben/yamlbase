@@ -898,6 +898,15 @@ impl MySqlProtocol {
             self.handle_show_collation(stream, state).await
         } else if query_upper.starts_with("SHOW CHARACTER SET") {
             self.handle_show_character_set(stream, state).await
+        } else if query_upper.starts_with("SHOW FULL PROCESSLIST")
+            || query_upper.starts_with("SHOW PROCESSLIST")
+        {
+            self.handle_show_processlist(stream, state, query).await
+        } else if query_upper.starts_with("SHOW WARNINGS") || query_upper.starts_with("SHOW ERRORS")
+        {
+            self.handle_show_warnings(stream, state).await
+        } else if query_upper.starts_with("SHOW GRANTS") {
+            self.handle_show_grants(stream, state).await
         } else {
             debug!("Unhandled SHOW command: {}", query);
             self.send_error(stream, state, 1064, "42000", "Unknown SHOW command")
@@ -1376,6 +1385,78 @@ impl MySqlProtocol {
             rows,
         };
 
+        self.send_query_result(stream, state, &result).await
+    }
+
+    async fn handle_show_processlist(
+        &mut self,
+        stream: &mut TcpStream,
+        state: &mut ConnectionState,
+        query: &str,
+    ) -> crate::Result<()> {
+        use crate::yaml::schema::SqlType;
+
+        let result = crate::sql::executor::QueryResult {
+            columns: [
+                "Id", "User", "Host", "db", "Command", "Time", "State", "Info",
+            ]
+            .map(String::from)
+            .to_vec(),
+            column_types: vec![
+                SqlType::Integer,
+                SqlType::Text,
+                SqlType::Text,
+                SqlType::Text,
+                SqlType::Text,
+                SqlType::Integer,
+                SqlType::Text,
+                SqlType::Text,
+            ],
+            rows: vec![vec![
+                Value::Integer(1),
+                Value::Text(self.config.username.clone()),
+                Value::Text("localhost".to_string()),
+                Value::Text(self.executor.database_name().to_string()),
+                Value::Text("Query".to_string()),
+                Value::Integer(0),
+                Value::Text("executing".to_string()),
+                Value::Text(query.to_string()),
+            ]],
+        };
+        self.send_query_result(stream, state, &result).await
+    }
+
+    /// SHOW WARNINGS and SHOW ERRORS: the server keeps no diagnostics, so the
+    /// list is always empty.
+    async fn handle_show_warnings(
+        &mut self,
+        stream: &mut TcpStream,
+        state: &mut ConnectionState,
+    ) -> crate::Result<()> {
+        use crate::yaml::schema::SqlType;
+
+        let result = crate::sql::executor::QueryResult {
+            columns: ["Level", "Code", "Message"].map(String::from).to_vec(),
+            column_types: vec![SqlType::Text, SqlType::Integer, SqlType::Text],
+            rows: Vec::new(),
+        };
+        self.send_query_result(stream, state, &result).await
+    }
+
+    async fn handle_show_grants(
+        &mut self,
+        stream: &mut TcpStream,
+        state: &mut ConnectionState,
+    ) -> crate::Result<()> {
+        let user = &self.config.username;
+        let database = self.executor.database_name();
+        let result = crate::sql::executor::QueryResult {
+            columns: vec![format!("Grants for {user}@%")],
+            column_types: vec![crate::yaml::schema::SqlType::Text],
+            rows: vec![vec![Value::Text(format!(
+                "GRANT SELECT ON `{database}`.* TO '{user}'@'%'"
+            ))]],
+        };
         self.send_query_result(stream, state, &result).await
     }
 
