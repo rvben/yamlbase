@@ -1,5 +1,6 @@
 pub mod executor;
 mod executor_comprehensive_tests;
+pub mod mysql_scalar;
 pub mod parser;
 mod recursive_cte;
 mod tests_string_functions;

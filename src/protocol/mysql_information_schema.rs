@@ -1,8 +1,11 @@
 use crate::database::{Storage, Value};
 use crate::sql::executor::QueryResult;
 use crate::yaml::schema::SqlType;
+use sqlparser::ast::{SelectItem, Statement};
+use sqlparser::dialect::MySqlDialect;
+use sqlparser::parser::Parser;
 use std::sync::Arc;
-use tracing::info;
+use tracing::{debug, info};
 
 /// MySQL INFORMATION_SCHEMA implementation
 /// Provides essential information_schema tables that MySQL clients expect
@@ -78,6 +81,112 @@ impl MySqlInformationSchema {
             tables: Vec::new(),
             columns: Vec::new(),
             foreign_keys: Vec::new(),
+        }
+    }
+
+    /// Extract column names from SELECT query for projection filtering
+    fn extract_selected_columns(&self, query: Option<&str>) -> Option<Vec<String>> {
+        let query_str = query?;
+
+        debug!("Parsing query for column projection: {}", query_str);
+
+        let dialect = MySqlDialect {};
+        let statements = Parser::parse_sql(&dialect, query_str).ok()?;
+
+        if statements.len() != 1 {
+            debug!("Query contains {} statements, expected 1", statements.len());
+            return None;
+        }
+
+        let stmt = &statements[0];
+        let query = match stmt {
+            Statement::Query(q) => q,
+            _ => {
+                debug!("Statement is not a query: {:?}", stmt);
+                return None;
+            }
+        };
+
+        let select = match query.body.as_ref() {
+            sqlparser::ast::SetExpr::Select(s) => s,
+            _ => {
+                debug!("Query body is not a SELECT: {:?}", query.body);
+                return None;
+            }
+        };
+
+        let mut column_names = Vec::new();
+
+        for item in &select.projection {
+            match item {
+                SelectItem::UnnamedExpr(expr) => {
+                    if let sqlparser::ast::Expr::Identifier(ident) = expr {
+                        column_names.push(ident.value.to_uppercase());
+                    } else {
+                        debug!("Unsupported expression in SELECT: {:?}", expr);
+                        return None;
+                    }
+                }
+                SelectItem::ExprWithAlias { expr, alias } => {
+                    if let sqlparser::ast::Expr::Identifier(ident) = expr {
+                        column_names.push(ident.value.to_uppercase());
+                    } else {
+                        column_names.push(alias.value.to_uppercase());
+                    }
+                }
+                SelectItem::Wildcard(_) => {
+                    debug!("Wildcard SELECT found, returning all columns");
+                    return None;
+                }
+                SelectItem::QualifiedWildcard(_, _) => {
+                    debug!("Qualified wildcard SELECT found, returning all columns");
+                    return None;
+                }
+            }
+        }
+
+        debug!("Extracted column names: {:?}", column_names);
+        Some(column_names)
+    }
+
+    /// Filter QueryResult to only include requested columns
+    fn filter_columns(&self, result: QueryResult, requested_columns: &[String]) -> QueryResult {
+        let all_columns: Vec<String> = result.columns.iter().map(|c| c.to_uppercase()).collect();
+
+        // Find indices of requested columns in the original result
+        let mut column_indices = Vec::new();
+        let mut filtered_columns = Vec::new();
+        let mut filtered_column_types = Vec::new();
+
+        for requested_col in requested_columns {
+            if let Some(index) = all_columns.iter().position(|c| c == requested_col) {
+                column_indices.push(index);
+                filtered_columns.push(result.columns[index].clone());
+                filtered_column_types.push(result.column_types[index].clone());
+            } else {
+                debug!(
+                    "Requested column '{}' not found in available columns: {:?}",
+                    requested_col, all_columns
+                );
+            }
+        }
+
+        // Filter rows to only include the requested column values
+        let filtered_rows = result
+            .rows
+            .into_iter()
+            .map(|row| {
+                column_indices
+                    .iter()
+                    .map(|&index| row.get(index).cloned().unwrap_or(Value::Null))
+                    .collect()
+            })
+            .collect();
+
+        QueryResult {
+            columns: filtered_columns,
+            column_types: filtered_column_types,
+            rows: filtered_rows,
         }
     }
 
@@ -218,7 +327,7 @@ impl MySqlInformationSchema {
     }
 
     /// Query the INFORMATION_SCHEMA.TABLES table
-    pub fn query_tables(&self, _query: Option<&str>) -> QueryResult {
+    pub fn query_tables(&self, query: Option<&str>) -> QueryResult {
         let columns = vec![
             "TABLE_CATALOG".to_string(),
             "TABLE_SCHEMA".to_string(),
@@ -309,15 +418,22 @@ impl MySqlInformationSchema {
             ]);
         }
 
-        QueryResult {
+        let result = QueryResult {
             columns,
             column_types,
             rows,
+        };
+
+        // Apply column projection if specified in the query
+        if let Some(selected_columns) = self.extract_selected_columns(query) {
+            self.filter_columns(result, &selected_columns)
+        } else {
+            result
         }
     }
 
     /// Query the INFORMATION_SCHEMA.COLUMNS table
-    pub fn query_columns(&self, _query: Option<&str>) -> QueryResult {
+    pub fn query_columns(&self, query: Option<&str>) -> QueryResult {
         let columns = vec![
             "TABLE_CATALOG".to_string(),
             "TABLE_SCHEMA".to_string(),
@@ -413,15 +529,22 @@ impl MySqlInformationSchema {
             ]);
         }
 
-        QueryResult {
+        let result = QueryResult {
             columns,
             column_types,
             rows,
+        };
+
+        // Apply column projection if specified in the query
+        if let Some(selected_columns) = self.extract_selected_columns(query) {
+            self.filter_columns(result, &selected_columns)
+        } else {
+            result
         }
     }
 
     /// Query INFORMATION_SCHEMA.SCHEMATA
-    pub fn query_schemata(&self, _query: Option<&str>) -> QueryResult {
+    pub fn query_schemata(&self, query: Option<&str>) -> QueryResult {
         let columns = vec![
             "CATALOG_NAME".to_string(),
             "SCHEMA_NAME".to_string(),
@@ -475,15 +598,22 @@ impl MySqlInformationSchema {
             ],
         ];
 
-        QueryResult {
+        let result = QueryResult {
             columns,
             column_types,
             rows,
+        };
+
+        // Apply column projection if specified in the query
+        if let Some(selected_columns) = self.extract_selected_columns(query) {
+            self.filter_columns(result, &selected_columns)
+        } else {
+            result
         }
     }
 
     /// Query INFORMATION_SCHEMA.KEY_COLUMN_USAGE for foreign keys
-    pub fn query_key_column_usage(&self, _query: Option<&str>) -> QueryResult {
+    pub fn query_key_column_usage(&self, query: Option<&str>) -> QueryResult {
         let columns = vec![
             "CONSTRAINT_CATALOG".to_string(),
             "CONSTRAINT_SCHEMA".to_string(),
@@ -534,10 +664,17 @@ impl MySqlInformationSchema {
             ]);
         }
 
-        QueryResult {
+        let result = QueryResult {
             columns,
             column_types,
             rows,
+        };
+
+        // Apply column projection if specified in the query
+        if let Some(selected_columns) = self.extract_selected_columns(query) {
+            self.filter_columns(result, &selected_columns)
+        } else {
+            result
         }
     }
 }
