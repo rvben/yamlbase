@@ -1,5 +1,5 @@
 use sqlparser::ast::{Query, Statement};
-use sqlparser::dialect::{GenericDialect, PostgreSqlDialect};
+use sqlparser::dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
 use tracing::debug;
 
@@ -23,8 +23,12 @@ pub fn parse_sql_with_dialect(sql: &str, dialect: SqlDialect) -> crate::Result<V
             let dialect = PostgreSqlDialect {};
             Parser::parse_sql(&dialect, sql)?
         }
-        SqlDialect::MySQL | SqlDialect::Generic => {
-            // Use GenericDialect for MySQL and generic SQL
+        SqlDialect::MySQL => {
+            // Use MySqlDialect for MySQL which supports backtick identifiers
+            let dialect = MySqlDialect {};
+            Parser::parse_sql(&dialect, sql)?
+        }
+        SqlDialect::Generic => {
             let dialect = GenericDialect {};
             Parser::parse_sql(&dialect, sql)?
         }
@@ -84,6 +88,24 @@ mod tests {
     fn test_cte_parsing() {
         let sql = "WITH project_cte AS (SELECT id FROM projects) SELECT * FROM project_cte";
         let result = parse_sql_with_dialect(sql, SqlDialect::Generic);
+        assert!(result.is_ok());
+        let statements = result.unwrap();
+        assert_eq!(statements.len(), 1);
+    }
+
+    #[test]
+    fn test_mysql_backtick_identifiers() {
+        let sql = "SELECT `id`, `name` FROM `test_table` WHERE `status` = 'active'";
+        let result = parse_sql_with_dialect(sql, SqlDialect::MySQL);
+        assert!(result.is_ok());
+        let statements = result.unwrap();
+        assert_eq!(statements.len(), 1);
+    }
+
+    #[test]
+    fn test_mysql_mixed_quotes() {
+        let sql = "SELECT `id`, `name` FROM `test_table` WHERE `name` = 'John''s Test'";
+        let result = parse_sql_with_dialect(sql, SqlDialect::MySQL);
         assert!(result.is_ok());
         let statements = result.unwrap();
         assert_eq!(statements.len(), 1);

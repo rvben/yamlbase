@@ -136,6 +136,41 @@ impl TestServer {
         }
     }
 
+    /// Start a MySQL-protocol server from inline YAML. The YAML is written to a
+    /// temporary file that lives as long as the returned server.
+    pub fn start_mysql_with_yaml(yaml_content: &str) -> Self {
+        use std::io::Write as _;
+        let mut temp_file = NamedTempFile::new().expect("Failed to create temp file");
+        temp_file
+            .write_all(yaml_content.as_bytes())
+            .expect("Failed to write YAML content");
+        temp_file.flush().expect("Failed to flush YAML content");
+        let path = temp_file
+            .path()
+            .to_str()
+            .expect("Temp path is not UTF-8")
+            .to_string();
+        let mut server = Self::start_mysql(&path);
+        server._temp_file = Some(temp_file);
+        server
+    }
+
+    /// Connect with the `mysql` client crate over TCP.
+    pub fn mysql_client(
+        &self,
+        user: &str,
+        password: &str,
+        database: Option<&str>,
+    ) -> Result<mysql::Conn, mysql::Error> {
+        let opts = mysql::OptsBuilder::new()
+            .ip_or_hostname(Some("127.0.0.1"))
+            .tcp_port(self.port)
+            .user(Some(user))
+            .pass(Some(password))
+            .db_name(database);
+        mysql::Conn::new(opts)
+    }
+
     pub fn start_postgres(yaml_file: &str) -> Self {
         let (process, port) = start_server(yaml_file, "postgres");
 
