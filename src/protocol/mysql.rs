@@ -37,6 +37,8 @@ const CLIENT_LONG_FLAG: u32 = 0x00000004;
 const CLIENT_CONNECT_WITH_DB: u32 = 0x00000008;
 const CLIENT_PROTOCOL_41: u32 = 0x00000200;
 const CLIENT_SECURE_CONNECTION: u32 = 0x00008000;
+const CLIENT_MULTI_STATEMENTS: u32 = 0x00010000;
+const CLIENT_MULTI_RESULTS: u32 = 0x00020000;
 const CLIENT_PLUGIN_AUTH: u32 = 0x00080000;
 const CLIENT_DEPRECATE_EOF: u32 = 0x01000000;
 
@@ -45,6 +47,7 @@ const MYSQL_TYPE_VAR_STRING: u8 = 253;
 
 // Status flags
 const SERVER_STATUS_AUTOCOMMIT: u16 = 0x0002;
+const SERVER_MORE_RESULTS_EXISTS: u16 = 0x0008;
 
 pub struct MySqlProtocol {
     config: Arc<Config>,
@@ -61,6 +64,20 @@ struct ConnectionState {
     auth_data: Vec<u8>,
     client_auth_plugin: Option<String>,
     using_binary_protocol: bool,
+    /// Set while a statement of a multi-statement query is followed by more.
+    more_results: bool,
+    /// Set when the current statement ended with an error packet.
+    error_sent: bool,
+}
+
+impl ConnectionState {
+    fn status_flags(&self) -> u16 {
+        if self.more_results {
+            SERVER_STATUS_AUTOCOMMIT | SERVER_MORE_RESULTS_EXISTS
+        } else {
+            SERVER_STATUS_AUTOCOMMIT
+        }
+    }
 }
 
 impl Default for ConnectionState {
@@ -71,6 +88,8 @@ impl Default for ConnectionState {
             auth_data: generate_auth_data(),
             client_auth_plugin: None,
             using_binary_protocol: false,
+            more_results: false,
+            error_sent: false,
         }
     }
 }
@@ -327,6 +346,8 @@ impl MySqlProtocol {
             | CLIENT_PROTOCOL_41
             | CLIENT_SECURE_CONNECTION
             | CLIENT_PLUGIN_AUTH
+            | CLIENT_MULTI_STATEMENTS
+            | CLIENT_MULTI_RESULTS
             | CLIENT_DEPRECATE_EOF;
 
         state.capabilities = capabilities;
@@ -475,6 +496,44 @@ impl MySqlProtocol {
     }
 
     async fn handle_query(
+        &mut self,
+        stream: &mut TcpStream,
+        state: &mut ConnectionState,
+        query: &str,
+    ) -> crate::Result<()> {
+        let parts = split_statements(query);
+        if parts.len() <= 1 {
+            return self.handle_single_query(stream, state, query).await;
+        }
+
+        if state.capabilities & CLIENT_MULTI_STATEMENTS == 0 {
+            return self
+                .send_error(
+                    stream,
+                    state,
+                    1064,
+                    "42000",
+                    "Multiple statements require the CLIENT_MULTI_STATEMENTS capability",
+                )
+                .await;
+        }
+
+        let last = parts.len() - 1;
+        let mut outcome = Ok(());
+        for (idx, part) in parts.iter().enumerate() {
+            state.more_results = idx != last;
+            state.error_sent = false;
+            outcome = self.handle_single_query(stream, state, part).await;
+            // A failed statement ends the batch; its error packet is the final response.
+            if outcome.is_err() || state.error_sent {
+                break;
+            }
+        }
+        state.more_results = false;
+        outcome
+    }
+
+    async fn handle_single_query(
         &mut self,
         stream: &mut TcpStream,
         state: &mut ConnectionState,
@@ -1424,7 +1483,7 @@ impl MySqlProtocol {
             let mut eof_packet = BytesMut::new();
             eof_packet.put_u8(0xfe); // EOF marker
             eof_packet.put_u16_le(0); // warnings
-            eof_packet.put_u16_le(SERVER_STATUS_AUTOCOMMIT); // status flags
+            eof_packet.put_u16_le(state.status_flags()); // status flags
             self.write_packet(stream, state, &eof_packet).await?
         }
 
@@ -1464,14 +1523,14 @@ impl MySqlProtocol {
             ok_packet.put_u8(0xfe); // Result-set OK marker with CLIENT_DEPRECATE_EOF
             ok_packet.put_u8(0x00); // affected rows (length-encoded)
             ok_packet.put_u8(0x00); // last insert id (length-encoded)
-            ok_packet.put_u16_le(SERVER_STATUS_AUTOCOMMIT); // status flags
+            ok_packet.put_u16_le(state.status_flags()); // status flags
             ok_packet.put_u16_le(0); // warnings
             self.write_packet(stream, state, &ok_packet).await
         } else {
             let mut eof_packet = BytesMut::new();
             eof_packet.put_u8(0xfe); // EOF marker
             eof_packet.put_u16_le(0); // warnings
-            eof_packet.put_u16_le(SERVER_STATUS_AUTOCOMMIT); // status flags
+            eof_packet.put_u16_le(state.status_flags()); // status flags
             self.write_packet(stream, state, &eof_packet).await
         }
     }
@@ -1495,7 +1554,7 @@ impl MySqlProtocol {
         put_lenenc_int(&mut packet, 0);
 
         // Status flags
-        packet.put_u16_le(SERVER_STATUS_AUTOCOMMIT);
+        packet.put_u16_le(state.status_flags());
 
         // Warnings
         packet.put_u16_le(0);
@@ -1511,6 +1570,7 @@ impl MySqlProtocol {
         sql_state: &str,
         message: &str,
     ) -> crate::Result<()> {
+        state.error_sent = true;
         let mut packet = BytesMut::new();
 
         // Error packet header
@@ -1620,6 +1680,54 @@ impl MySqlProtocol {
     }
 }
 
+/// Splits a query on top-level semicolons, keeping each statement's original
+/// text. Semicolons inside string literals, quoted identifiers and comments
+/// do not split. Empty statements are dropped. If the query cannot be
+/// tokenized it is returned whole so the parser reports the error.
+fn split_statements(query: &str) -> Vec<&str> {
+    use sqlparser::dialect::MySqlDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
+    let Ok(tokens) = Tokenizer::new(&MySqlDialect {}, query).tokenize_with_location() else {
+        return vec![query];
+    };
+
+    // Byte offset at which each line starts (token locations are 1-based line/column in chars).
+    let mut line_starts = vec![0usize];
+    line_starts.extend(query.match_indices('\n').map(|(i, _)| i + 1));
+    let byte_offset = |line: u64, column: u64| -> usize {
+        let start = line_starts[(line as usize).saturating_sub(1).min(line_starts.len() - 1)];
+        let rest = &query[start..];
+        rest.char_indices()
+            .nth((column as usize).saturating_sub(1))
+            .map_or(query.len(), |(i, _)| start + i)
+    };
+
+    // A segment of only whitespace and comments is not a statement: announcing a
+    // result set for it would leave the client waiting for a response that never comes.
+    let mut parts = Vec::new();
+    let mut segment_start = 0usize;
+    let mut has_statement = false;
+    for token in &tokens {
+        match &token.token {
+            Token::SemiColon => {
+                let at = byte_offset(token.location.line, token.location.column);
+                if has_statement {
+                    parts.push(query[segment_start..at].trim());
+                }
+                segment_start = at + 1;
+                has_statement = false;
+            }
+            Token::Whitespace(_) => {}
+            _ => has_statement = true,
+        }
+    }
+    if has_statement {
+        parts.push(query[segment_start..].trim());
+    }
+    parts
+}
+
 fn generate_auth_data() -> Vec<u8> {
     use rand::Rng;
     let mut rng = rand::thread_rng();
@@ -1671,5 +1779,55 @@ fn put_lenenc_int(buf: &mut BytesMut, value: u64) {
     } else {
         buf.put_u8(0xfe);
         buf.put_u64_le(value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_statements;
+
+    #[test]
+    fn splits_on_top_level_semicolons_only() {
+        assert_eq!(
+            split_statements("SELECT 1; SELECT 2"),
+            ["SELECT 1", "SELECT 2"]
+        );
+        assert_eq!(split_statements("SELECT 1;"), ["SELECT 1"]);
+        assert_eq!(
+            split_statements("SELECT ';'; SELECT `a;b`"),
+            ["SELECT ';'", "SELECT `a;b`"]
+        );
+        assert_eq!(
+            split_statements("SELECT 1 -- a;b\n; SELECT 2"),
+            ["SELECT 1 -- a;b", "SELECT 2"]
+        );
+        assert_eq!(split_statements(";; SELECT 1 ;;"), ["SELECT 1"]);
+    }
+
+    #[test]
+    fn comment_only_segments_are_not_statements() {
+        assert_eq!(split_statements("SELECT 1; /* end */"), ["SELECT 1"]);
+        assert_eq!(split_statements("SELECT 1; -- end\n"), ["SELECT 1"]);
+        assert_eq!(
+            split_statements("/* a */ ; SELECT 1 /* b */; # c"),
+            ["SELECT 1 /* b */"]
+        );
+        assert!(split_statements("/* only a comment */").is_empty());
+    }
+
+    #[test]
+    fn splits_across_lines_and_multibyte_text() {
+        assert_eq!(
+            split_statements("SELECT 'é;ü'\n;\nSELECT 'ß'"),
+            ["SELECT 'é;ü'", "SELECT 'ß'"]
+        );
+    }
+
+    #[test]
+    fn untokenizable_input_is_returned_whole() {
+        assert_eq!(
+            split_statements("SELECT 'unterminated; SELECT 2"),
+            ["SELECT 'unterminated; SELECT 2"]
+        );
     }
 }
