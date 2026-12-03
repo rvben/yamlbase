@@ -568,10 +568,14 @@ impl MySqlProtocol {
         }
 
         // Handle SET commands
-        if let Ok(handled) = self.system_variables.handle_set_command(query_trimmed)
-            && handled
-        {
-            return self.send_ok(stream, state, 0, 0).await;
+        match self.system_variables.handle_set_command(query_trimmed) {
+            Ok(true) => return self.send_ok(stream, state, 0, 0).await,
+            Ok(false) => {}
+            Err(error) => {
+                return self
+                    .send_error(stream, state, 1064, "42000", &error.to_string())
+                    .await;
+            }
         }
 
         // Handle system variable reads after session SET commands
@@ -587,6 +591,19 @@ impl MySqlProtocol {
         // Handle MySQL-specific SHOW commands
         if query_upper.starts_with("SHOW ") {
             return self.handle_show_command(stream, state, query_trimmed).await;
+        }
+
+        // Handle EXPLAIN <select> and EXPLAIN <table>
+        if let Some(target) = query_upper
+            .starts_with("EXPLAIN ")
+            .then(|| query_trimmed[7..].trim())
+        {
+            if target.to_uppercase().starts_with("SELECT") {
+                return self.handle_explain_select(stream, state, target).await;
+            }
+            return self
+                .handle_describe_command(stream, state, &format!("DESCRIBE {target}"))
+                .await;
         }
 
         // Handle DESCRIBE/DESC commands
@@ -1461,6 +1478,87 @@ impl MySqlProtocol {
             rows: vec![vec![Value::Text(format!(
                 "GRANT SELECT ON `{database}`.* TO '{user}'@'%'"
             ))]],
+        };
+        self.send_query_result(stream, state, &result).await
+    }
+
+    /// EXPLAIN SELECT: the statement is executed to validate it, and one plan
+    /// row describes a full scan of its first table.
+    async fn handle_explain_select(
+        &mut self,
+        stream: &mut TcpStream,
+        state: &mut ConnectionState,
+        select: &str,
+    ) -> crate::Result<()> {
+        use crate::yaml::schema::SqlType;
+        use sqlparser::ast::{SetExpr, Statement, TableFactor};
+
+        let statements = parse_sql_with_dialect(select, SqlDialect::MySQL)?;
+        let Some(statement) = statements.first() else {
+            return Err(YamlBaseError::Protocol("Empty EXPLAIN target".to_string()));
+        };
+        self.executor.execute(statement).await?;
+
+        let table_name = match statement {
+            Statement::Query(query) => match query.body.as_ref() {
+                SetExpr::Select(select) => {
+                    select.from.first().and_then(|from| match &from.relation {
+                        TableFactor::Table { name, .. } => {
+                            name.0.last().map(|ident| ident.value.clone())
+                        }
+                        _ => None,
+                    })
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+
+        let table_rows = match &table_name {
+            Some(name) => {
+                let db = self.executor.storage().database();
+                let guard = db.read().await;
+                guard.get_table(name).map(|t| t.rows.len() as i64)
+            }
+            None => None,
+        };
+
+        let columns = [
+            "id",
+            "select_type",
+            "table",
+            "partitions",
+            "type",
+            "possible_keys",
+            "key",
+            "key_len",
+            "ref",
+            "rows",
+            "filtered",
+            "Extra",
+        ];
+        let optional = |v: Option<Value>| v.unwrap_or(Value::Null);
+        let result = crate::sql::executor::QueryResult {
+            columns: columns.map(String::from).to_vec(),
+            column_types: vec![SqlType::Text; columns.len()],
+            rows: vec![vec![
+                Value::Integer(1),
+                Value::Text("SIMPLE".to_string()),
+                optional(table_name.map(Value::Text)),
+                Value::Null,
+                optional(table_rows.map(|_| Value::Text("ALL".to_string()))),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                optional(table_rows.map(Value::Integer)),
+                optional(table_rows.map(|_| Value::Text("100.00".to_string()))),
+                if table_rows.is_some() {
+                    Value::Null
+                } else {
+                    Value::Text("No tables used".to_string())
+                },
+            ]],
         };
         self.send_query_result(stream, state, &result).await
     }

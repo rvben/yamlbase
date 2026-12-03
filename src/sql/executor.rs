@@ -8,6 +8,7 @@ use sqlparser::ast::{
     TableFactor, TableWithJoins, UnaryOperator, With,
 };
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tracing::{debug, trace};
 
@@ -20,6 +21,8 @@ pub struct QueryExecutor {
     storage: Arc<Storage>,
     database_name: String,
     query_timeout: Duration,
+    /// Row count of the last SELECT, reported by `FOUND_ROWS()`.
+    last_found_rows: Arc<AtomicU64>,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +115,7 @@ impl QueryExecutor {
             storage,
             database_name,
             query_timeout: Duration::from_secs(60), // Default 60 second timeout
+            last_found_rows: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -137,7 +141,14 @@ impl QueryExecutor {
         // Wrap execution with timeout to handle client-reported timeout issues
         let execution_future = async {
             match statement {
-                Statement::Query(query) => self.execute_query(query).await,
+                Statement::Query(query) => {
+                    let result = self.execute_query(query).await?;
+                    // FOUND_ROWS() reports the previous SELECT, so the count is
+                    // stored after this statement has been evaluated.
+                    self.last_found_rows
+                        .store(result.rows.len() as u64, Ordering::Relaxed);
+                    Ok(result)
+                }
                 Statement::StartTransaction { .. }
                 | Statement::Commit { .. }
                 | Statement::Rollback { .. } => {
@@ -5262,6 +5273,12 @@ impl QueryExecutor {
                 // MySQL CONNECTION_ID() - Return a mock connection ID
                 Ok(Value::Integer(1))
             }
+            "FOUND_ROWS" => Ok(Value::Integer(
+                self.last_found_rows.load(Ordering::Relaxed) as i64
+            )),
+            // No statement on this read-only server affects rows; MySQL
+            // reports -1 after a SELECT.
+            "ROW_COUNT" => Ok(Value::Integer(-1)),
             "DATABASE" | "SCHEMA" => {
                 // MySQL DATABASE() or SCHEMA() - the database this executor serves
                 Ok(Value::Text(self.database_name.clone()))

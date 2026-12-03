@@ -1,3 +1,5 @@
+use sqlparser::dialect::MySqlDialect;
+use sqlparser::tokenizer::{Token, Tokenizer};
 use std::collections::HashMap;
 use tracing::debug;
 
@@ -334,6 +336,28 @@ impl MySqlSystemVariables {
 
         let set_part = &query_trimmed[4..].trim(); // Remove "SET "
 
+        // SET [GLOBAL | SESSION] TRANSACTION <characteristics>: a read-only
+        // server has a single fixed isolation level, so the request is accepted
+        // and ignored. The characteristics contain no '=', unlike variable
+        // assignments.
+        let set_upper = set_part.to_uppercase();
+        let after_scope = set_upper
+            .strip_prefix("GLOBAL ")
+            .or_else(|| set_upper.strip_prefix("SESSION "))
+            .unwrap_or(&set_upper)
+            .trim_start();
+        if let Some(characteristics) = after_scope.strip_prefix("TRANSACTION ") {
+            if !valid_transaction_characteristics(characteristics) {
+                return Err(sqlparser::parser::ParserError::ParserError(format!(
+                    "Invalid transaction characteristics: {}",
+                    characteristics.trim()
+                ))
+                .into());
+            }
+            debug!("Ignoring SET TRANSACTION command");
+            return Ok(true);
+        }
+
         // Handle various SET command formats
         if let Some(eq_pos) = set_part.find('=') {
             let var_part = set_part[..eq_pos].trim();
@@ -386,6 +410,39 @@ impl Default for MySqlSystemVariables {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Whether `characteristics` (upper case) is a comma-separated list of
+/// `ISOLATION LEVEL <level>` and `READ WRITE` or `READ ONLY`, each kind at most
+/// once. Comments between the words are ignored, as MySQL does.
+fn valid_transaction_characteristics(characteristics: &str) -> bool {
+    let Ok(tokens) = Tokenizer::new(&MySqlDialect {}, characteristics).tokenize() else {
+        return false;
+    };
+    let tokens: Vec<Token> = tokens
+        .into_iter()
+        .filter(|t| !matches!(t, Token::Whitespace(_)))
+        .collect();
+    let (mut isolation_level, mut access_mode) = (false, false);
+    tokens.split(|t| *t == Token::Comma).all(|characteristic| {
+        let words: Option<Vec<&str>> = characteristic
+            .iter()
+            .map(|t| match t {
+                Token::Word(w) if w.quote_style.is_none() => Some(w.value.as_str()),
+                _ => None,
+            })
+            .collect();
+        let seen = match words.as_deref() {
+            Some(
+                ["ISOLATION", "LEVEL", "REPEATABLE", "READ"]
+                | ["ISOLATION", "LEVEL", "READ", "COMMITTED" | "UNCOMMITTED"]
+                | ["ISOLATION", "LEVEL", "SERIALIZABLE"],
+            ) => &mut isolation_level,
+            Some(["READ", "WRITE" | "ONLY"]) => &mut access_mode,
+            _ => return false,
+        };
+        !std::mem::replace(seen, true)
+    })
 }
 
 #[cfg(test)]
