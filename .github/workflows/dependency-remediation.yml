@@ -1,0 +1,23 @@
+name: Dependency security remediation
+
+on:
+  schedule:
+    - cron: "26 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+
+jobs:
+  remediate:
+    uses: rvben/upd/.github/workflows/dependency-remediation.yml@b52729696fb652040b2fa73f81bcb06f1bcf7ca0 # v0.18.8
+    with:
+      langs: rust
+      paths: Cargo.toml
+      allowed-paths: Cargo.toml Cargo.lock
+      publish: true
+      validation-command: make ci
+      auto-merge: true
+      merge-method: squash

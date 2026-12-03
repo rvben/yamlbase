@@ -1,0 +1,6 @@
+[cooldown]
+default = "7d"
+strict = true
+
+[automation]
+security_remediation = true
