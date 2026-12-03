@@ -5,6 +5,18 @@ mod common;
 use common::{_mysql_connect_and_auth, _mysql_test_query, TestServer};
 
 #[test]
+fn mysql_servers_use_distinct_os_assigned_ports() {
+    let first = TestServer::start_mysql("examples/database_with_auth.yaml");
+    let second = TestServer::start_mysql("examples/database_with_auth.yaml");
+
+    assert_ne!(first.port(), second.port());
+    for server in [first, second] {
+        let mut stream = _mysql_connect_and_auth(&server, "dbadmin", "securepass123");
+        _mysql_test_query(&mut stream, "SELECT 1", vec!["1"]);
+    }
+}
+
+#[test]
 fn test_mysql_various_queries() {
     let server = TestServer::start_mysql("examples/database_with_auth.yaml");
 

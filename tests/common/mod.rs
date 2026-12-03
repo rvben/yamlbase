@@ -1,18 +1,15 @@
 #![allow(clippy::uninlined_format_args)]
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 use tempfile::NamedTempFile;
 use yamlbase::config::{Config, Protocol};
 use yamlbase::database::Database;
-
-// Start from a high port to avoid conflicts with common services
-static NEXT_PORT: AtomicU16 = AtomicU16::new(40000);
 
 /// Get the path to the yamlbase binary, preferring pre-built binaries over cargo run
 fn get_yamlbase_command() -> (String, Vec<String>) {
@@ -52,44 +49,52 @@ fn get_yamlbase_command() -> (String, Vec<String>) {
     (cargo_path, vec!["run".to_string(), "--".to_string()])
 }
 
-/// Get a free port for testing by binding to port 0 and letting the OS assign
-fn get_free_port() -> u16 {
-    // Try binding to 0 to get an OS-assigned port
-    match TcpListener::bind("127.0.0.1:0") {
-        Ok(listener) => {
-            let port = listener.local_addr().unwrap().port();
-            drop(listener); // Release the port immediately
-            port
-        }
-        Err(_) => {
-            // Fallback to incrementing port numbers if OS assignment fails
-            NEXT_PORT.fetch_add(1, Ordering::SeqCst)
-        }
-    }
-}
+fn start_server(yaml_file: &str, protocol: &str) -> (Child, u16) {
+    let (cmd, args) = get_yamlbase_command();
+    let mut process = Command::new(cmd)
+        .args(args)
+        .args([
+            "-f",
+            yaml_file,
+            "--protocol",
+            protocol,
+            "--bind-address",
+            "127.0.0.1",
+            "-p",
+            "0",
+        ])
+        .env("RUST_LOG", "info")
+        .env("NO_COLOR", "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .expect("Failed to start server");
 
-/// Wait for a port to be available
-fn wait_for_port(process: &mut Child, port: u16, timeout: Duration) -> bool {
-    let start = std::time::Instant::now();
-    while start.elapsed() < timeout {
-        if let Some(status) = process.try_wait().expect("Could not inspect test server") {
-            panic!(
-                "Test server exited with {status} before opening port {port}; see server stderr"
-            );
+    let stdout = process
+        .stdout
+        .take()
+        .expect("Test server stdout was not captured");
+    let (ready, port) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some(address) = line
+                .split_once("Server listening on ")
+                .and_then(|(_, suffix)| suffix.split_whitespace().next())
+                .and_then(|address| address.parse::<SocketAddr>().ok())
+            {
+                let _ = ready.send(address.port());
+            }
         }
-        if TcpStream::connect(format!("127.0.0.1:{}", port)).is_ok() {
-            return true;
+    });
+
+    match port.recv_timeout(Duration::from_secs(10)) {
+        Ok(port) if port != 0 => (process, port),
+        result => {
+            let _ = process.kill();
+            let status = process.wait();
+            panic!("Test server did not announce its bound port: {result:?}; process: {status:?}");
         }
-        std::thread::sleep(Duration::from_millis(100));
     }
-    // Child::drop does not terminate a process. Startup failures must not leak
-    // a server or nested Cargo invocation into subsequent tests.
-    let _ = process.kill();
-    let _ = process.wait();
-    panic!(
-        "Server failed to start on port {} within {:?}",
-        port, timeout
-    );
 }
 
 #[allow(dead_code)]
@@ -103,27 +108,7 @@ pub struct TestServer {
 #[allow(dead_code)]
 impl TestServer {
     pub fn start_mysql(yaml_file: &str) -> Self {
-        let port = get_free_port();
-
-        let (cmd, mut args) = get_yamlbase_command();
-        args.extend(vec![
-            "-f".to_string(),
-            yaml_file.to_string(),
-            "--protocol".to_string(),
-            "mysql".to_string(),
-            "-p".to_string(),
-            port.to_string(),
-        ]);
-
-        let mut process = Command::new(&cmd)
-            .args(&args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::inherit())
-            .spawn()
-            .expect("Failed to start server");
-
-        // Wait for server to be ready
-        wait_for_port(&mut process, port, Duration::from_secs(10));
+        let (process, port) = start_server(yaml_file, "mysql");
 
         let config = Arc::new(Config {
             file: PathBuf::from(yaml_file),
@@ -152,27 +137,7 @@ impl TestServer {
     }
 
     pub fn start_postgres(yaml_file: &str) -> Self {
-        let port = get_free_port();
-
-        let (cmd, mut args) = get_yamlbase_command();
-        args.extend(vec![
-            "-f".to_string(),
-            yaml_file.to_string(),
-            "--protocol".to_string(),
-            "postgres".to_string(),
-            "-p".to_string(),
-            port.to_string(),
-        ]);
-
-        let mut process = Command::new(&cmd)
-            .args(&args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::inherit())
-            .spawn()
-            .expect("Failed to start server");
-
-        // Wait for server to be ready
-        wait_for_port(&mut process, port, Duration::from_secs(10));
+        let (process, port) = start_server(yaml_file, "postgres");
 
         let config = Arc::new(Config {
             file: PathBuf::from(yaml_file),
@@ -203,8 +168,6 @@ impl TestServer {
     pub async fn new_postgres(db: Database) -> Self {
         // Run the blocking operations in a blocking thread
         tokio::task::spawn_blocking(move || {
-            let port = get_free_port();
-
             // Write database to temp file
             let mut temp_file = NamedTempFile::new().expect("Failed to create temp file");
             let yaml_content = format!(
@@ -282,25 +245,7 @@ impl TestServer {
 
             let yaml_path = temp_file.path().to_str().unwrap().to_string();
 
-            let (cmd, mut args) = get_yamlbase_command();
-            args.extend(vec![
-                "-f".to_string(),
-                yaml_path.clone(),
-                "--protocol".to_string(),
-                "postgres".to_string(),
-                "-p".to_string(),
-                port.to_string(),
-            ]);
-
-            let mut process = Command::new(&cmd)
-                .args(&args)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::inherit())
-                .spawn()
-                .expect("Failed to start server");
-
-            // Wait for server to be ready
-            wait_for_port(&mut process, port, Duration::from_secs(10));
+            let (process, port) = start_server(&yaml_path, "postgres");
 
             let config = Arc::new(Config {
                 file: PathBuf::from(yaml_path),
@@ -337,6 +282,7 @@ impl Drop for TestServer {
     fn drop(&mut self) {
         if let Some(mut process) = self.process.take() {
             let _ = process.kill();
+            let _ = process.wait();
         }
     }
 }

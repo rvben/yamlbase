@@ -64,7 +64,7 @@ impl Server {
         let listener = TcpListener::bind(&addr).await?;
         info!(
             "Server listening on {} with connection stability features",
-            addr
+            listener.local_addr()?
         );
 
         // Accept connections with enhanced stability handling
