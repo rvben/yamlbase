@@ -120,6 +120,15 @@ impl QueryExecutor {
         self
     }
 
+    /// Name returned by `DATABASE()`; changed per connection by `USE`.
+    pub fn database_name(&self) -> &str {
+        &self.database_name
+    }
+
+    pub fn set_database_name(&mut self, name: String) {
+        self.database_name = name;
+    }
+
     pub fn storage(&self) -> &Arc<Storage> {
         &self.storage
     }
