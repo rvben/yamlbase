@@ -12,7 +12,7 @@ use crate::protocol::mysql_binary::MySqlBinaryProtocol;
 use crate::protocol::mysql_caching_sha2::{CACHING_SHA2_PLUGIN_NAME, CachingSha2Auth};
 use crate::protocol::mysql_information_schema::MySqlInformationSchema;
 use crate::protocol::mysql_system::MySqlSystemVariables;
-use crate::sql::{QueryExecutor, parse_sql};
+use crate::sql::{QueryExecutor, SqlDialect, parse_sql_with_dialect};
 
 // MySQL Protocol Constants
 const PROTOCOL_VERSION: u8 = 10;
@@ -525,7 +525,7 @@ impl MySqlProtocol {
         let processed_query = self.preprocess_mysql_query(query_trimmed);
 
         // Parse SQL
-        let statements = match parse_sql(&processed_query) {
+        let statements = match parse_sql_with_dialect(&processed_query, SqlDialect::MySQL) {
             Ok(stmts) => stmts,
             Err(e) => {
                 self.send_error(
@@ -586,11 +586,7 @@ impl MySqlProtocol {
 
         let mut result = query.to_string();
 
-        // Convert MySQL backticks to standard SQL quotes or remove them
-        if result.contains('`') {
-            result = result.replace('`', "");
-            debug!("Removed backticks: {}", result);
-        }
+        // Backtick-quoted identifiers are parsed natively by the MySQL dialect.
 
         // Handle MySQL-specific functions and syntax
         static MYSQL_FUNCTION_RE: Lazy<Result<Regex, regex::Error>> =
@@ -638,9 +634,9 @@ impl MySqlProtocol {
             // Substitute only unquoted variable tokens. Preserve the complete
             // projection, expressions and literals rather than extracting just
             // the @@ names and silently dropping other selected values.
-            use sqlparser::dialect::GenericDialect;
+            use sqlparser::dialect::MySqlDialect;
             use sqlparser::tokenizer::{Token, Tokenizer};
-            let tokenized = Tokenizer::new(&GenericDialect {}, query)
+            let tokenized = Tokenizer::new(&MySqlDialect {}, query)
                 .with_unescape(false)
                 .tokenize();
             let tokens = match tokenized {
@@ -681,7 +677,10 @@ impl MySqlProtocol {
                     expanded.push_str(&token.to_string());
                 }
             }
-            let statements = match parse_sql(&self.preprocess_mysql_query(&expanded)) {
+            let statements = match parse_sql_with_dialect(
+                &self.preprocess_mysql_query(&expanded),
+                SqlDialect::MySQL,
+            ) {
                 Ok(statements) if statements.len() == 1 => statements,
                 Ok(_) => {
                     return self
@@ -696,7 +695,7 @@ impl MySqlProtocol {
             };
             // Metadata recovery is best effort; it must not reject a statement
             // already accepted by the normal preprocessor and parser.
-            let original = sqlparser::parser::Parser::parse_sql(&GenericDialect {}, query)
+            let original = sqlparser::parser::Parser::parse_sql(&MySqlDialect {}, query)
                 .ok()
                 .and_then(|mut statements| statements.pop());
             for statement in statements {
