@@ -136,78 +136,83 @@ impl MySqlProtocol {
         state.capabilities &= u32::from_le_bytes(response_packet[..4].try_into().unwrap());
         state.client_auth_plugin = client_plugin;
 
-        // Simple authentication check
-        debug!(
-            "Authentication check - username: {}, expected: {}",
-            username, self.config.username
-        );
-        if username != self.config.username {
-            debug!("Username mismatch");
-            self.send_error(&mut stream, &mut state, 1045, "28000", "Access denied")
-                .await?;
-            return Ok(());
-        }
-
-        // Verify password
-        let expected = compute_auth_response(&self.config.password, &state.auth_data);
-        debug!(
-            "Password check - auth_response len: {}, expected len: {}, config password: {}",
-            auth_response.len(),
-            expected.len(),
-            self.config.password
-        );
-
-        // Check if client requested caching_sha2_password
-        let client_wants_caching = state
-            .client_auth_plugin
-            .as_ref()
-            .map(|p| p == CACHING_SHA2_PLUGIN_NAME)
-            .unwrap_or(false);
-
-        if client_wants_caching || auth_response.is_empty() {
-            // Switch to caching_sha2_password
-            debug!("Client requested caching_sha2_password or sent empty auth");
-
-            // Generate new auth data for caching_sha2
-            let caching_auth_data = generate_auth_data();
-            let caching_auth = CachingSha2Auth::new(caching_auth_data.clone());
-
-            // Send auth switch request
-            caching_auth
-                .send_auth_switch_request(&mut stream, &mut state.sequence_id)
-                .await?;
-
-            // Read client's response to auth switch
-            let auth_switch_response = self.read_packet(&mut stream, &mut state).await?;
-
-            // Authenticate using caching_sha2_password
-            let auth_success = caching_auth
-                .authenticate(
-                    &mut stream,
-                    &mut state.sequence_id,
-                    &username,
-                    "",
-                    &self.config.username,
-                    &self.config.password,
-                    auth_switch_response,
-                )
-                .await?;
-
-            if !auth_success {
+        // With --allow-anonymous any credentials are accepted, as for PostgreSQL.
+        if self.config.allow_anonymous {
+            debug!("Anonymous access allowed - skipping authentication");
+        } else {
+            // Simple authentication check
+            debug!(
+                "Authentication check - username: {}, expected: {}",
+                username, self.config.username
+            );
+            if username != self.config.username {
+                debug!("Username mismatch");
                 self.send_error(&mut stream, &mut state, 1045, "28000", "Access denied")
                     .await?;
                 return Ok(());
             }
-        } else {
-            // Use mysql_native_password authentication
-            if auth_response != expected {
-                debug!(
-                    "Password mismatch - expected: {:?}, got: {:?}",
-                    expected, auth_response
-                );
-                self.send_error(&mut stream, &mut state, 1045, "28000", "Access denied")
+
+            // Verify password
+            let expected = compute_auth_response(&self.config.password, &state.auth_data);
+            debug!(
+                "Password check - auth_response len: {}, expected len: {}, config password: {}",
+                auth_response.len(),
+                expected.len(),
+                self.config.password
+            );
+
+            // Check if client requested caching_sha2_password
+            let client_wants_caching = state
+                .client_auth_plugin
+                .as_ref()
+                .map(|p| p == CACHING_SHA2_PLUGIN_NAME)
+                .unwrap_or(false);
+
+            if client_wants_caching || auth_response.is_empty() {
+                // Switch to caching_sha2_password
+                debug!("Client requested caching_sha2_password or sent empty auth");
+
+                // Generate new auth data for caching_sha2
+                let caching_auth_data = generate_auth_data();
+                let caching_auth = CachingSha2Auth::new(caching_auth_data.clone());
+
+                // Send auth switch request
+                caching_auth
+                    .send_auth_switch_request(&mut stream, &mut state.sequence_id)
                     .await?;
-                return Ok(());
+
+                // Read client's response to auth switch
+                let auth_switch_response = self.read_packet(&mut stream, &mut state).await?;
+
+                // Authenticate using caching_sha2_password
+                let auth_success = caching_auth
+                    .authenticate(
+                        &mut stream,
+                        &mut state.sequence_id,
+                        &username,
+                        "",
+                        &self.config.username,
+                        &self.config.password,
+                        auth_switch_response,
+                    )
+                    .await?;
+
+                if !auth_success {
+                    self.send_error(&mut stream, &mut state, 1045, "28000", "Access denied")
+                        .await?;
+                    return Ok(());
+                }
+            } else {
+                // Use mysql_native_password authentication
+                if auth_response != expected {
+                    debug!(
+                        "Password mismatch - expected: {:?}, got: {:?}",
+                        expected, auth_response
+                    );
+                    self.send_error(&mut stream, &mut state, 1045, "28000", "Access denied")
+                        .await?;
+                    return Ok(());
+                }
             }
         }
 

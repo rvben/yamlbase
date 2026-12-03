@@ -49,7 +49,7 @@ fn get_yamlbase_command() -> (String, Vec<String>) {
     (cargo_path, vec!["run".to_string(), "--".to_string()])
 }
 
-fn start_server(yaml_file: &str, protocol: &str) -> (Child, u16) {
+fn start_server(yaml_file: &str, protocol: &str, extra_args: &[&str]) -> (Child, u16) {
     let (cmd, args) = get_yamlbase_command();
     let mut process = Command::new(cmd)
         .args(args)
@@ -63,6 +63,7 @@ fn start_server(yaml_file: &str, protocol: &str) -> (Child, u16) {
             "-p",
             "0",
         ])
+        .args(extra_args)
         .env("RUST_LOG", "info")
         .env("NO_COLOR", "1")
         .stdout(std::process::Stdio::piped())
@@ -108,7 +109,11 @@ pub struct TestServer {
 #[allow(dead_code)]
 impl TestServer {
     pub fn start_mysql(yaml_file: &str) -> Self {
-        let (process, port) = start_server(yaml_file, "mysql");
+        Self::start_mysql_with_args(yaml_file, &[])
+    }
+
+    pub fn start_mysql_with_args(yaml_file: &str, extra_args: &[&str]) -> Self {
+        let (process, port) = start_server(yaml_file, "mysql", extra_args);
 
         let config = Arc::new(Config {
             file: PathBuf::from(yaml_file),
@@ -121,7 +126,7 @@ impl TestServer {
             hot_reload: false,
             log_level: "info".to_string(),
             database: None,
-            allow_anonymous: false,
+            allow_anonymous: extra_args.contains(&"--allow-anonymous"),
             max_connections: None,
             connection_timeout: None,
             idle_timeout: None,
@@ -139,6 +144,10 @@ impl TestServer {
     /// Start a MySQL-protocol server from inline YAML. The YAML is written to a
     /// temporary file that lives as long as the returned server.
     pub fn start_mysql_with_yaml(yaml_content: &str) -> Self {
+        Self::start_mysql_with_yaml_and_args(yaml_content, &[])
+    }
+
+    pub fn start_mysql_with_yaml_and_args(yaml_content: &str, extra_args: &[&str]) -> Self {
         use std::io::Write as _;
         let mut temp_file = NamedTempFile::new().expect("Failed to create temp file");
         temp_file
@@ -150,7 +159,7 @@ impl TestServer {
             .to_str()
             .expect("Temp path is not UTF-8")
             .to_string();
-        let mut server = Self::start_mysql(&path);
+        let mut server = Self::start_mysql_with_args(&path, extra_args);
         server._temp_file = Some(temp_file);
         server
     }
@@ -172,7 +181,7 @@ impl TestServer {
     }
 
     pub fn start_postgres(yaml_file: &str) -> Self {
-        let (process, port) = start_server(yaml_file, "postgres");
+        let (process, port) = start_server(yaml_file, "postgres", &[]);
 
         let config = Arc::new(Config {
             file: PathBuf::from(yaml_file),
@@ -280,7 +289,7 @@ impl TestServer {
 
             let yaml_path = temp_file.path().to_str().unwrap().to_string();
 
-            let (process, port) = start_server(&yaml_path, "postgres");
+            let (process, port) = start_server(&yaml_path, "postgres", &[]);
 
             let config = Arc::new(Config {
                 file: PathBuf::from(yaml_path),
