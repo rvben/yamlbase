@@ -104,6 +104,24 @@ fn benchmark_where_clause(c: &mut Criterion) {
     });
 }
 
+fn benchmark_single_row_lookup(c: &mut Criterion) {
+    let rt = Runtime::new().unwrap();
+    let storage = Arc::new(Storage::new(create_test_database()));
+    let executor = rt.block_on(QueryExecutor::new(storage)).unwrap();
+    let mut group = c.benchmark_group("single_row_lookup");
+
+    for (name, query) in [
+        ("primary_key", "SELECT * FROM users WHERE id = 500"),
+        ("scan", "SELECT * FROM users WHERE name = 'User 500'"),
+    ] {
+        let statements = parse_sql(query).unwrap();
+        let statement = &statements[0];
+        group.bench_function(name, |b| {
+            b.iter(|| black_box(rt.block_on(executor.execute(statement)).unwrap()));
+        });
+    }
+}
+
 fn benchmark_order_by(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
     let db = create_test_database();
@@ -172,6 +190,7 @@ criterion_group!(
     benches,
     benchmark_simple_select,
     benchmark_where_clause,
+    benchmark_single_row_lookup,
     benchmark_order_by,
     benchmark_limit,
     benchmark_cte,

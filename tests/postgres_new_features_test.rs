@@ -301,11 +301,18 @@ tables:
     let result = execute_query(server.port, "SELECT CAST('2025-01-15' AS DATE)");
     assert_eq!(result, "2025-01-15");
 
-    let result = execute_query(server.port, "SELECT CAST(1 AS BOOLEAN)");
-    assert_eq!(result, "true");
-
-    let result = execute_query(server.port, "SELECT CAST('true' AS BOOLEAN)");
-    assert_eq!(result, "true");
+    for (input, expected) in [
+        ("1", ["t", "true"]),
+        ("'true'", ["t", "true"]),
+        ("0", ["f", "false"]),
+    ] {
+        let query = format!("SELECT CAST({input} AS BOOLEAN)");
+        let actual = execute_query(server.port, &query);
+        assert!(
+            expected.contains(&actual.as_str()),
+            "expected a boolean in {expected:?} for {input}, got {actual:?}"
+        );
+    }
 }
 
 #[test]

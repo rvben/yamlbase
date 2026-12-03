@@ -48,10 +48,7 @@ jobs:
 
       - name: Install PostgreSQL client (Windows)
         if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          choco install postgresql --no-progress
-          'C:\Program Files\PostgreSQL\15\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        run: make install-psql-windows
 
       - name: Install MySQL client (Windows)
         if: matrix.os == 'windows-latest'

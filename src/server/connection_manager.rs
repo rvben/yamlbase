@@ -173,7 +173,10 @@ impl ConnectionManager {
     }
 
     /// Configure TCP socket options for connection stability
-    async fn configure_tcp_socket(&self, stream: &mut TcpStream) -> crate::Result<()> {
+    async fn configure_tcp_socket(
+        &self,
+        #[cfg_attr(not(unix), allow(unused_variables))] stream: &mut TcpStream,
+    ) -> crate::Result<()> {
         #[cfg(unix)]
         {
             use std::mem::size_of;
