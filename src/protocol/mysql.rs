@@ -52,7 +52,6 @@ const SERVER_MORE_RESULTS_EXISTS: u16 = 0x0008;
 pub struct MySqlProtocol {
     config: Arc<Config>,
     executor: QueryExecutor,
-    _database_name: String,
     system_variables: MySqlSystemVariables,
     binary_protocol: MySqlBinaryProtocol,
     information_schema: MySqlInformationSchema,
@@ -114,7 +113,6 @@ impl MySqlProtocol {
         Ok(Self {
             config,
             executor,
-            _database_name: String::new(),
             system_variables: MySqlSystemVariables::new(),
             binary_protocol: MySqlBinaryProtocol::new(),
             information_schema,
@@ -131,7 +129,7 @@ impl MySqlProtocol {
 
         // Read handshake response
         let response_packet = self.read_packet(&mut stream, &mut state).await?;
-        let (username, auth_response, _database, client_plugin) =
+        let (username, auth_response, initial_database, client_plugin) =
             self.parse_handshake_response(&response_packet)?;
         // Only use capabilities supported by both sides. The parser above
         // validates the handshake length before reading these flags.
@@ -213,6 +211,12 @@ impl MySqlProtocol {
             }
         }
 
+        // A database named in the handshake that this server does not serve is
+        // ignored, so clients that pass an arbitrary name keep connecting.
+        if let Some(name) = initial_database {
+            let _ = self.use_database(&name).await;
+        }
+
         // Send OK packet
         self.send_ok(&mut stream, &mut state, 0, 0).await?;
         info!("MySQL authentication successful, entering command loop");
@@ -262,10 +266,11 @@ impl MySqlProtocol {
                     self.send_ok(&mut stream, &mut state, 0, 0).await?;
                 }
                 COM_INIT_DB => {
-                    let _db_name = std::str::from_utf8(&packet[1..]).map_err(|_| {
+                    let db_name = std::str::from_utf8(&packet[1..]).map_err(|_| {
                         YamlBaseError::Protocol("Invalid UTF-8 in database name".to_string())
                     })?;
-                    self.send_ok(&mut stream, &mut state, 0, 0).await?;
+                    self.handle_use_database(&mut stream, &mut state, db_name)
+                        .await?;
                 }
                 COM_STMT_PREPARE | COM_STMT_EXECUTE | COM_STMT_CLOSE | COM_STMT_RESET => {
                     // Handle binary protocol commands
@@ -552,6 +557,11 @@ impl MySqlProtocol {
             return Ok(());
         }
 
+        // Handle USE <database>
+        if let Some(db_name) = parse_use_target(query_trimmed) {
+            return self.handle_use_database(stream, state, &db_name).await;
+        }
+
         // Handle SET commands
         if let Ok(handled) = self.system_variables.handle_set_command(query_trimmed)
             && handled
@@ -809,6 +819,46 @@ impl MySqlProtocol {
                 1064,
                 "42000",
                 "Unknown system variable query",
+            )
+            .await
+        }
+    }
+
+    /// Selects `name` as the current database if this server serves it
+    /// (the configured database or `information_schema`).
+    async fn use_database(&mut self, name: &str) -> bool {
+        let configured = {
+            let db = self.executor.storage().database();
+            let guard = db.read().await;
+            guard.name.clone()
+        };
+        let canonical = if name.eq_ignore_ascii_case(&configured) {
+            configured
+        } else if name.eq_ignore_ascii_case("information_schema") {
+            "information_schema".to_string()
+        } else {
+            return false;
+        };
+        self.executor.set_database_name(canonical);
+        true
+    }
+
+    async fn handle_use_database(
+        &mut self,
+        stream: &mut TcpStream,
+        state: &mut ConnectionState,
+        name: &str,
+    ) -> crate::Result<()> {
+        debug!("Switching to database: {}", name);
+        if self.use_database(name).await {
+            self.send_ok(stream, state, 0, 0).await
+        } else {
+            self.send_error(
+                stream,
+                state,
+                1049,
+                "42000",
+                &format!("Unknown database '{}'", name),
             )
             .await
         }
@@ -1680,6 +1730,28 @@ impl MySqlProtocol {
     }
 }
 
+/// Returns the database named by a `USE <name>` statement, unquoting a
+/// backtick- or double-quoted name and ignoring a trailing semicolon.
+fn parse_use_target(query: &str) -> Option<String> {
+    let rest = query.trim().trim_end_matches(';').trim_end();
+    let keyword = rest.get(..3)?;
+    if !keyword.eq_ignore_ascii_case("USE") {
+        return None;
+    }
+    let name = rest[3..].strip_prefix(char::is_whitespace)?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let unquoted = [('`', '`'), ('"', '"')]
+        .iter()
+        .find_map(|&(open, close)| name.strip_prefix(open)?.strip_suffix(close))
+        .unwrap_or(name);
+    if unquoted.is_empty() || (unquoted == name && name.contains(char::is_whitespace)) {
+        return None;
+    }
+    Some(unquoted.to_string())
+}
+
 /// Splits a query on top-level semicolons, keeping each statement's original
 /// text. Semicolons inside string literals, quoted identifiers and comments
 /// do not split. Empty statements are dropped. If the query cannot be
@@ -1784,7 +1856,21 @@ fn put_lenenc_int(buf: &mut BytesMut, value: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::split_statements;
+    use super::{parse_use_target, split_statements};
+
+    #[test]
+    fn parses_use_targets() {
+        assert_eq!(parse_use_target("USE shop"), Some("shop".to_string()));
+        assert_eq!(
+            parse_use_target("  use `my db`; "),
+            Some("my db".to_string())
+        );
+        assert_eq!(parse_use_target("USE \"shop\""), Some("shop".to_string()));
+        assert_eq!(parse_use_target("USER()"), None);
+        assert_eq!(parse_use_target("SELECT 1"), None);
+        assert_eq!(parse_use_target("USE"), None);
+        assert_eq!(parse_use_target("USE a b"), None);
+    }
 
     #[test]
     fn splits_on_top_level_semicolons_only() {
