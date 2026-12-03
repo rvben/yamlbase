@@ -247,14 +247,10 @@ fn test_system_variable_column_metadata_with_mysql_client() {
         .unwrap()
         .unwrap();
     assert_eq!(autocommit, "0");
-    for invalid in [
-        "SELECT @@version'",
-        "/* @@version */",
-        "SELECT @@version; SELECT 1",
-    ] {
+    for invalid in ["SELECT @@version'", "/* @@version */"] {
         let error = connection
             .query_iter(invalid)
-            .expect_err("Malformed or multiple statements must return ERR");
+            .expect_err("Malformed statements must return ERR");
         assert!(
             matches!(error, mysql::Error::MySqlError(ref server) if server.code == 1064),
             "{error}"
@@ -262,6 +258,17 @@ fn test_system_variable_column_metadata_with_mysql_client() {
         let version: String = connection.query_first("SELECT @@version").unwrap().unwrap();
         assert_eq!(version, "8.0.35-yamlbase");
     }
+    // The client advertises CLIENT_MULTI_STATEMENTS, so a batch returns one result set per statement.
+    let mut batch = connection.query_iter("SELECT @@version; SELECT 1").unwrap();
+    let mut sets: Vec<Vec<String>> = Vec::new();
+    while let Some(set) = batch.iter() {
+        sets.push(set.map(|row| row.unwrap().get(0).unwrap()).collect());
+    }
+    drop(batch);
+    assert_eq!(
+        sets,
+        vec![vec!["8.0.35-yamlbase".to_string()], vec!["1".to_string()]]
+    );
     let result = connection
         .query_iter("SELECT 1 AS literal, @@version, '@@version' AS text")
         .unwrap();
