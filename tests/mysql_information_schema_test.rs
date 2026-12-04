@@ -49,7 +49,7 @@ tables:
 
     // Test INFORMATION_SCHEMA.TABLES - should return only the projected columns
     let query_result = conn.query_map(
-        "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'public'",
+        "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE()",
         |row| {
             use mysql::from_row;
             let full_row = from_row::<mysql::Row>(row);
@@ -67,7 +67,7 @@ tables:
     assert!(tables.iter().any(|(_, name, _)| name == "orders"));
 
     for (schema, _, table_type) in &tables {
-        assert_eq!(schema, "public");
+        assert_eq!(schema, "test");
         assert_eq!(table_type, "BASE TABLE");
     }
 }
@@ -93,6 +93,11 @@ tables:
         name: "Laptop"
         price: 999.99
         created_at: "2024-01-01 12:00:00"
+  decoy:
+    columns:
+      id: "INTEGER PRIMARY KEY"
+    data:
+      - id: 1
 "#;
 
     let _server = TestServer::start_mysql_with_yaml(yaml);
@@ -100,7 +105,7 @@ tables:
 
     // Test INFORMATION_SCHEMA.COLUMNS - should return only the projected columns
     let query_result = conn.query_map(
-        "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'public' AND TABLE_NAME = 'products' ORDER BY ORDINAL_POSITION",
+        "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'products' ORDER BY ORDINAL_POSITION",
         |row| {
             use mysql::from_row;
             let full_row = from_row::<mysql::Row>(row);
@@ -173,7 +178,7 @@ tables:
 
     // Test INFORMATION_SCHEMA.KEY_COLUMN_USAGE for foreign keys - should return only projected columns
     let query_result = conn.query_map(
-        "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = 'public' AND REFERENCED_TABLE_NAME IS NOT NULL",
+        "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = 'test' AND REFERENCED_TABLE_NAME IS NOT NULL",
         |row| {
             use mysql::from_row;
             let full_row = from_row::<mysql::Row>(row);
@@ -217,7 +222,7 @@ tables:
 
     // Test INFORMATION_SCHEMA.SCHEMATA - should return only the projected columns
     let query_result = conn.query_map(
-        "SELECT SCHEMA_NAME, DEFAULT_CHARACTER_SET_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = 'public'",
+        "SELECT SCHEMA_NAME, DEFAULT_CHARACTER_SET_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = 'test'",
         |row| {
             use mysql::from_row;
             let full_row = from_row::<mysql::Row>(row);
@@ -229,8 +234,9 @@ tables:
     ).expect("Failed to query INFORMATION_SCHEMA.SCHEMATA");
     let schemata: Vec<(String, String)> = query_result;
 
-    assert!(!schemata.is_empty(), "Should have at least public schema");
-    assert_eq!(schemata[0].0, "public");
+    assert!(!schemata.is_empty(), "Should list the database as a schema");
+    assert_eq!(schemata.len(), 1);
+    assert_eq!(schemata[0].0, "test");
     assert_eq!(schemata[0].1, "utf8mb4");
 }
 
@@ -251,6 +257,11 @@ tables:
     data:
       - id: 1
         name: "Test"
+  decoy:
+    columns:
+      id: "INTEGER PRIMARY KEY"
+    data:
+      - id: 1
 "#;
 
     let _server = TestServer::start_mysql_with_yaml(yaml);
@@ -258,7 +269,7 @@ tables:
 
     // Test that SELECT returns only the requested columns, not all 22 columns
     let query_result: Vec<mysql::Row> = conn.query(
-        "SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'test_table'"
+        "SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'test_table' ORDER BY ORDINAL_POSITION"
     ).expect("Failed to query INFORMATION_SCHEMA.COLUMNS");
 
     // Should have exactly 2 columns returned (not 22)
@@ -272,20 +283,22 @@ tables:
         "Row should have exactly 2 columns, not all 22"
     );
 
-    // Test that the columns are in the right order and have the right values
-    let row_values: (String, String) = mysql::from_row(first_row.clone());
-    assert_eq!(row_values.0, "test_table");
-    assert!(row_values.1 == "id" || row_values.1 == "name");
+    // Only the filtered table's columns, in ordinal order
+    let rows: Vec<(String, String)> = query_result.into_iter().map(mysql::from_row).collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("test_table".to_string(), "id".to_string()),
+            ("test_table".to_string(), "name".to_string()),
+        ]
+    );
 
     // Test wildcard still returns all columns
     let wildcard_result: Vec<mysql::Row> = conn
         .query("SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'test_table' LIMIT 1")
         .expect("Failed to query INFORMATION_SCHEMA.COLUMNS with wildcard");
 
-    assert!(
-        !wildcard_result.is_empty(),
-        "Should have at least one row for wildcard"
-    );
+    assert_eq!(wildcard_result.len(), 1, "LIMIT 1 returns one row");
     let wildcard_row = &wildcard_result[0];
 
     // Wildcard should return all 22 columns
@@ -293,5 +306,37 @@ tables:
         wildcard_row.len(),
         22,
         "Wildcard should return all 22 columns"
+    );
+}
+
+#[test]
+fn test_mysql_information_schema_keeps_string_literals() {
+    let yaml = r#"
+database:
+  name: "test"
+  auth:
+    username: "admin"
+    password: "password"
+
+tables:
+  dummy:
+    columns:
+      id: "INTEGER"
+    data:
+      - id: 1
+"#;
+
+    let server = TestServer::start_mysql_with_yaml(yaml);
+    let mut conn = connect_mysql(&server).expect("Failed to connect");
+
+    // Literals survive the catalog rewrite, and a spaced qualifier still names the catalog.
+    let rows: Vec<(String, String, String)> = conn
+        .query(
+            r"SELECT 'it''s', 'a\\b', TABLE_NAME FROM information_schema . TABLES WHERE TABLE_SCHEMA = 'test'",
+        )
+        .expect("catalog query with literals");
+    assert_eq!(
+        rows,
+        vec![("it's".to_string(), r"a\b".to_string(), "dummy".to_string())]
     );
 }

@@ -137,6 +137,17 @@ impl QueryExecutor {
         &self.storage
     }
 
+    /// An executor over `storage` that shares this session's current database
+    /// and `FOUND_ROWS()` counter, for virtual catalogs queried within the session.
+    pub fn with_storage(&self, storage: Arc<Storage>) -> Self {
+        Self {
+            storage,
+            database_name: self.database_name.clone(),
+            query_timeout: self.query_timeout,
+            last_found_rows: Arc::clone(&self.last_found_rows),
+        }
+    }
+
     pub async fn execute(&self, statement: &Statement) -> crate::Result<QueryResult> {
         // Wrap execution with timeout to handle client-reported timeout issues
         let execution_future = async {

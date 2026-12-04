@@ -97,18 +97,11 @@ impl MySqlProtocol {
     pub async fn new(config: Arc<Config>, storage: Arc<Storage>) -> crate::Result<Self> {
         let executor = QueryExecutor::new(storage.clone()).await?;
 
-        // Initialize information schema with user tables
-        let mut information_schema = MySqlInformationSchema::new(storage.clone());
-
-        // Add user tables to information schema
-        let db_arc = storage.database();
-        let db = db_arc.read().await;
-
-        for (table_name, table) in &db.tables {
-            information_schema.add_user_table(table_name, &table.columns);
-        }
-
-        drop(db);
+        let information_schema = {
+            let db_arc = storage.database();
+            let db = db_arc.read().await;
+            MySqlInformationSchema::new(&db)?
+        };
 
         Ok(Self {
             config,
@@ -613,15 +606,31 @@ impl MySqlProtocol {
                 .await;
         }
 
-        // Handle information_schema queries
-        if query_upper.contains("INFORMATION_SCHEMA") {
-            return self
-                .handle_information_schema_query(stream, state, query_trimmed)
-                .await;
+        // INFORMATION_SCHEMA queries run against the virtual catalog.
+        let catalog_query = if query_upper.contains("INFORMATION_SCHEMA") {
+            self.information_schema.rewrite_query(query_trimmed)
+        } else {
+            None
+        };
+        if catalog_query
+            .as_ref()
+            .is_some_and(|catalog| !catalog.all_tables_known)
+        {
+            // Catalog tables this server does not model answer with no rows.
+            let empty = crate::sql::executor::QueryResult {
+                columns: vec!["result".to_string()],
+                column_types: vec![crate::yaml::schema::SqlType::Text],
+                rows: Vec::new(),
+            };
+            return self.send_query_result(stream, state, &empty).await;
         }
 
         // Preprocess MySQL-specific syntax
-        let processed_query = self.preprocess_mysql_query(query_trimmed);
+        let processed_query = self.preprocess_mysql_query(
+            catalog_query
+                .as_ref()
+                .map_or(query_trimmed, |catalog| catalog.sql.as_str()),
+        );
 
         // Parse SQL
         let statements = match parse_sql_with_dialect(&processed_query, SqlDialect::MySQL) {
@@ -650,7 +659,14 @@ impl MySqlProtocol {
                     | sqlparser::ast::Statement::Rollback { .. }
             );
 
-            match self.executor.execute(&statement).await {
+            let outcome = if catalog_query.is_some() {
+                self.information_schema
+                    .execute(&self.executor, &statement)
+                    .await
+            } else {
+                self.executor.execute(&statement).await
+            };
+            match outcome {
                 Ok(result) => {
                     debug!(
                         "Query executed successfully. Result: {} columns, {} rows",
@@ -1576,40 +1592,6 @@ impl MySqlProtocol {
             1,
         );
         self.handle_show_columns(stream, state, &show_query).await
-    }
-
-    async fn handle_information_schema_query(
-        &mut self,
-        stream: &mut TcpStream,
-        state: &mut ConnectionState,
-        query: &str,
-    ) -> crate::Result<()> {
-        debug!("Handling information_schema query: {}", query);
-
-        let query_upper = query.to_uppercase();
-
-        let result = if query_upper.contains("INFORMATION_SCHEMA.TABLES") {
-            self.information_schema.query_tables(Some(query))
-        } else if query_upper.contains("INFORMATION_SCHEMA.COLUMNS") {
-            self.information_schema.query_columns(Some(query))
-        } else if query_upper.contains("INFORMATION_SCHEMA.SCHEMATA") {
-            self.information_schema.query_schemata(Some(query))
-        } else if query_upper.contains("INFORMATION_SCHEMA.KEY_COLUMN_USAGE") {
-            self.information_schema.query_key_column_usage(Some(query))
-        } else if query_upper.contains("INFORMATION_SCHEMA.TABLE_CONSTRAINTS") {
-            self.information_schema.query_table_constraints(Some(query))
-        } else if query_upper.contains("INFORMATION_SCHEMA.STATISTICS") {
-            self.information_schema.query_statistics(Some(query))
-        } else {
-            // For unhandled information_schema queries, return empty result
-            crate::sql::executor::QueryResult {
-                columns: vec!["result".to_string()],
-                column_types: vec![crate::yaml::schema::SqlType::Text],
-                rows: Vec::new(),
-            }
-        };
-
-        self.send_query_result(stream, state, &result).await
     }
 
     async fn send_query_result(
