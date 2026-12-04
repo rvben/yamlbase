@@ -1,843 +1,546 @@
-use crate::database::{Storage, Value};
-use crate::sql::executor::QueryResult;
-use crate::yaml::schema::SqlType;
-use sqlparser::ast::{SelectItem, Statement};
-use sqlparser::dialect::MySqlDialect;
-use sqlparser::parser::Parser;
-use std::sync::Arc;
-use tracing::{debug, info};
+//! MySQL INFORMATION_SCHEMA served as an in-memory, read-only database.
+//!
+//! The catalog tables are materialized once from the YAML database and queried
+//! through the regular SQL executor, so projections, WHERE, ORDER BY, LIMIT,
+//! joins and `DATABASE()` behave as they do for user tables.
 
-/// MySQL INFORMATION_SCHEMA implementation
-/// Provides essential information_schema tables that MySQL clients expect
+use crate::database::{Column, Database, Storage, Table, Value};
+use crate::protocol::mysql_tokens::tokenize;
+use crate::sql::executor::{QueryExecutor, QueryResult};
+use crate::yaml::schema::SqlType;
+use chrono::NaiveDate;
+use sqlparser::tokenizer::Token;
+use std::sync::Arc;
+
+const SCHEMA: &str = "information_schema";
+const COLLATION: &str = "utf8mb4_0900_ai_ci";
+
+/// Columns of one catalog table: name and type.
+type Layout = &'static [(&'static str, SqlType)];
+
+const TABLES: Layout = &[
+    ("TABLE_CATALOG", SqlType::Varchar(64)),
+    ("TABLE_SCHEMA", SqlType::Varchar(64)),
+    ("TABLE_NAME", SqlType::Varchar(64)),
+    ("TABLE_TYPE", SqlType::Varchar(64)),
+    ("ENGINE", SqlType::Varchar(64)),
+    ("VERSION", SqlType::BigInt),
+    ("ROW_FORMAT", SqlType::Varchar(10)),
+    ("TABLE_ROWS", SqlType::BigInt),
+    ("AVG_ROW_LENGTH", SqlType::BigInt),
+    ("DATA_LENGTH", SqlType::BigInt),
+    ("MAX_DATA_LENGTH", SqlType::BigInt),
+    ("INDEX_LENGTH", SqlType::BigInt),
+    ("DATA_FREE", SqlType::BigInt),
+    ("AUTO_INCREMENT", SqlType::BigInt),
+    ("CREATE_TIME", SqlType::Timestamp),
+    ("UPDATE_TIME", SqlType::Timestamp),
+    ("CHECK_TIME", SqlType::Timestamp),
+    ("TABLE_COLLATION", SqlType::Varchar(32)),
+    ("CHECKSUM", SqlType::BigInt),
+    ("CREATE_OPTIONS", SqlType::Varchar(255)),
+    ("TABLE_COMMENT", SqlType::Varchar(2048)),
+];
+
+const COLUMNS: Layout = &[
+    ("TABLE_CATALOG", SqlType::Varchar(512)),
+    ("TABLE_SCHEMA", SqlType::Varchar(64)),
+    ("TABLE_NAME", SqlType::Varchar(64)),
+    ("COLUMN_NAME", SqlType::Varchar(64)),
+    ("ORDINAL_POSITION", SqlType::BigInt),
+    ("COLUMN_DEFAULT", SqlType::Text),
+    ("IS_NULLABLE", SqlType::Varchar(3)),
+    ("DATA_TYPE", SqlType::Varchar(64)),
+    ("CHARACTER_MAXIMUM_LENGTH", SqlType::BigInt),
+    ("CHARACTER_OCTET_LENGTH", SqlType::BigInt),
+    ("NUMERIC_PRECISION", SqlType::BigInt),
+    ("NUMERIC_SCALE", SqlType::BigInt),
+    ("DATETIME_PRECISION", SqlType::BigInt),
+    ("CHARACTER_SET_NAME", SqlType::Varchar(32)),
+    ("COLLATION_NAME", SqlType::Varchar(32)),
+    ("COLUMN_TYPE", SqlType::Text),
+    ("COLUMN_KEY", SqlType::Varchar(3)),
+    ("EXTRA", SqlType::Varchar(30)),
+    ("PRIVILEGES", SqlType::Varchar(80)),
+    ("COLUMN_COMMENT", SqlType::Varchar(1024)),
+    ("GENERATION_EXPRESSION", SqlType::Varchar(512)),
+    ("SRS_ID", SqlType::Integer),
+];
+
+const SCHEMATA: Layout = &[
+    ("CATALOG_NAME", SqlType::Varchar(512)),
+    ("SCHEMA_NAME", SqlType::Varchar(64)),
+    ("DEFAULT_CHARACTER_SET_NAME", SqlType::Varchar(32)),
+    ("DEFAULT_COLLATION_NAME", SqlType::Varchar(32)),
+    ("SQL_PATH", SqlType::Varchar(512)),
+    ("DEFAULT_ENCRYPTION", SqlType::Varchar(3)),
+];
+
+const TABLE_CONSTRAINTS: Layout = &[
+    ("CONSTRAINT_CATALOG", SqlType::Varchar(512)),
+    ("CONSTRAINT_SCHEMA", SqlType::Varchar(64)),
+    ("CONSTRAINT_NAME", SqlType::Varchar(64)),
+    ("TABLE_SCHEMA", SqlType::Varchar(64)),
+    ("TABLE_NAME", SqlType::Varchar(64)),
+    ("CONSTRAINT_TYPE", SqlType::Varchar(64)),
+    ("ENFORCED", SqlType::Varchar(3)),
+];
+
+const KEY_COLUMN_USAGE: Layout = &[
+    ("CONSTRAINT_CATALOG", SqlType::Varchar(512)),
+    ("CONSTRAINT_SCHEMA", SqlType::Varchar(64)),
+    ("CONSTRAINT_NAME", SqlType::Varchar(64)),
+    ("TABLE_CATALOG", SqlType::Varchar(512)),
+    ("TABLE_SCHEMA", SqlType::Varchar(64)),
+    ("TABLE_NAME", SqlType::Varchar(64)),
+    ("COLUMN_NAME", SqlType::Varchar(64)),
+    ("ORDINAL_POSITION", SqlType::Integer),
+    ("POSITION_IN_UNIQUE_CONSTRAINT", SqlType::Integer),
+    ("REFERENCED_TABLE_SCHEMA", SqlType::Varchar(64)),
+    ("REFERENCED_TABLE_NAME", SqlType::Varchar(64)),
+    ("REFERENCED_COLUMN_NAME", SqlType::Varchar(64)),
+];
+
+const STATISTICS: Layout = &[
+    ("TABLE_CATALOG", SqlType::Varchar(512)),
+    ("TABLE_SCHEMA", SqlType::Varchar(64)),
+    ("TABLE_NAME", SqlType::Varchar(64)),
+    ("NON_UNIQUE", SqlType::Integer),
+    ("INDEX_SCHEMA", SqlType::Varchar(64)),
+    ("INDEX_NAME", SqlType::Varchar(64)),
+    ("SEQ_IN_INDEX", SqlType::Integer),
+    ("COLUMN_NAME", SqlType::Varchar(64)),
+    ("COLLATION", SqlType::Varchar(1)),
+    ("CARDINALITY", SqlType::BigInt),
+    ("SUB_PART", SqlType::BigInt),
+    ("PACKED", SqlType::Varchar(10)),
+    ("NULLABLE", SqlType::Varchar(3)),
+    ("INDEX_TYPE", SqlType::Varchar(16)),
+    ("COMMENT", SqlType::Varchar(16)),
+    ("INDEX_COMMENT", SqlType::Varchar(1024)),
+    ("IS_VISIBLE", SqlType::Varchar(3)),
+    ("EXPRESSION", SqlType::Text),
+];
+
+/// The INFORMATION_SCHEMA of one YAML database.
 #[derive(Clone)]
 pub struct MySqlInformationSchema {
-    tables: Vec<TableInfo>,
-    columns: Vec<ColumnInfo>,
-    foreign_keys: Vec<ForeignKeyInfo>,
+    storage: Arc<Storage>,
 }
 
-#[derive(Clone)]
-struct ForeignKeyInfo {
-    table_name: String,
-    column_name: String,
-    referenced_table: String,
-    referenced_column: String,
-}
-
-#[derive(Clone)]
-struct TableInfo {
-    table_catalog: String,
-    table_schema: String,
-    table_name: String,
-    table_type: String,
-    engine: String,
-    version: i64,
-    row_format: String,
-    table_rows: i64,
-    avg_row_length: i64,
-    data_length: i64,
-    max_data_length: i64,
-    index_length: i64,
-    data_free: i64,
-    auto_increment: Option<i64>,
-    create_time: Option<String>,
-    update_time: Option<String>,
-    check_time: Option<String>,
-    table_collation: String,
-    checksum: Option<i64>,
-    create_options: String,
-    table_comment: String,
-}
-
-#[derive(Clone)]
-struct ColumnInfo {
-    table_catalog: String,
-    table_schema: String,
-    table_name: String,
-    column_name: String,
-    ordinal_position: i64,
-    column_default: Option<String>,
-    is_nullable: String,
-    data_type: String,
-    character_maximum_length: Option<i64>,
-    character_octet_length: Option<i64>,
-    numeric_precision: Option<i64>,
-    numeric_scale: Option<i64>,
-    datetime_precision: Option<i64>,
-    character_set_name: Option<String>,
-    collation_name: Option<String>,
-    column_type: String,
-    column_key: String,
-    extra: String,
-    privileges: String,
-    column_comment: String,
-    generation_expression: String,
-    srs_id: Option<i64>,
+/// A query rewritten to address the catalog's tables without their schema qualifier.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CatalogQuery {
+    pub sql: String,
+    /// False when the query names an INFORMATION_SCHEMA table this server does not provide.
+    pub all_tables_known: bool,
 }
 
 impl MySqlInformationSchema {
-    pub fn new(_storage: Arc<Storage>) -> Self {
-        Self {
-            tables: Vec::new(),
-            columns: Vec::new(),
-            foreign_keys: Vec::new(),
+    pub fn new(database: &Database) -> crate::Result<Self> {
+        let mut catalog = Database::new(SCHEMA.to_string());
+        let schema = database.name.as_str();
+        let text = |s: &str| Value::Text(s.to_string());
+
+        let mut tables = Vec::new();
+        let mut columns = Vec::new();
+        let mut constraints = Vec::new();
+        let mut key_usage = Vec::new();
+        let mut statistics = Vec::new();
+
+        for table in database.tables.values() {
+            let name = table.name.as_str();
+            let row_count = table.rows.len() as i64;
+            tables.push(vec![
+                text("def"),
+                text(schema),
+                text(name),
+                text("BASE TABLE"),
+                text("InnoDB"),
+                Value::Integer(10),
+                text("Dynamic"),
+                Value::Integer(row_count),
+                Value::Integer(0),
+                Value::Integer(16384),
+                Value::Integer(0),
+                Value::Integer(0),
+                Value::Integer(0),
+                Value::Null,
+                Value::Timestamp(
+                    NaiveDate::from_ymd_opt(2024, 1, 1)
+                        .and_then(|d| d.and_hms_opt(0, 0, 0))
+                        .expect("valid fixed date"),
+                ),
+                Value::Null,
+                Value::Null,
+                text(COLLATION),
+                Value::Null,
+                text(""),
+                text(""),
+            ]);
+
+            for (pos, col) in table.columns.iter().enumerate() {
+                columns.push(column_row(schema, name, pos, col));
+            }
+
+            // Index-backed keys in MySQL's order: the primary key, then unique keys.
+            let primary: Vec<&Column> = table.columns.iter().filter(|c| c.primary_key).collect();
+            let mut keys: Vec<(String, &str, Vec<&Column>)> = Vec::new();
+            if !primary.is_empty() {
+                keys.push(("PRIMARY".to_string(), "PRIMARY KEY", primary));
+            }
+            for col in table.columns.iter().filter(|c| c.unique && !c.primary_key) {
+                keys.push((col.name.clone(), "UNIQUE", vec![col]));
+            }
+
+            for (key_name, kind, key_columns) in &keys {
+                constraints.push(vec![
+                    text("def"),
+                    text(schema),
+                    text(key_name),
+                    text(schema),
+                    text(name),
+                    text(kind),
+                    text("YES"),
+                ]);
+                for (seq, col) in key_columns.iter().enumerate() {
+                    key_usage.push(vec![
+                        text("def"),
+                        text(schema),
+                        text(key_name),
+                        text("def"),
+                        text(schema),
+                        text(name),
+                        text(&col.name),
+                        Value::Integer(seq as i64 + 1),
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                    ]);
+                    statistics.push(vec![
+                        text("def"),
+                        text(schema),
+                        text(name),
+                        Value::Integer(0),
+                        text(schema),
+                        text(key_name),
+                        Value::Integer(seq as i64 + 1),
+                        text(&col.name),
+                        text("A"),
+                        Value::Integer(row_count),
+                        Value::Null,
+                        Value::Null,
+                        text(if col.nullable { "YES" } else { "" }),
+                        text("BTREE"),
+                        text(""),
+                        text(""),
+                        text("YES"),
+                        Value::Null,
+                    ]);
+                }
+            }
+
+            for col in &table.columns {
+                if let Some((ref_table, ref_column)) = &col.references {
+                    let key_name = format!("fk_{}_{}", name, col.name);
+                    constraints.push(vec![
+                        text("def"),
+                        text(schema),
+                        text(&key_name),
+                        text(schema),
+                        text(name),
+                        text("FOREIGN KEY"),
+                        text("YES"),
+                    ]);
+                    key_usage.push(vec![
+                        text("def"),
+                        text(schema),
+                        text(&key_name),
+                        text("def"),
+                        text(schema),
+                        text(name),
+                        text(&col.name),
+                        Value::Integer(1),
+                        Value::Integer(1),
+                        text(schema),
+                        text(ref_table),
+                        text(ref_column),
+                    ]);
+                }
+            }
         }
+
+        let schemata = [
+            (schema, "utf8mb4", COLLATION),
+            (SCHEMA, "utf8mb3", "utf8mb3_general_ci"),
+            ("mysql", "utf8mb4", COLLATION),
+            ("performance_schema", "utf8mb4", COLLATION),
+        ]
+        .into_iter()
+        .map(|(name, charset, collation)| {
+            vec![
+                text("def"),
+                text(name),
+                text(charset),
+                text(collation),
+                Value::Null,
+                text("NO"),
+            ]
+        })
+        .collect();
+
+        for (name, layout, rows) in [
+            ("TABLES", TABLES, tables),
+            ("COLUMNS", COLUMNS, columns),
+            ("SCHEMATA", SCHEMATA, schemata),
+            ("TABLE_CONSTRAINTS", TABLE_CONSTRAINTS, constraints),
+            ("KEY_COLUMN_USAGE", KEY_COLUMN_USAGE, key_usage),
+            ("STATISTICS", STATISTICS, statistics),
+        ] {
+            catalog.add_table(catalog_table(name, layout, rows)?)?;
+        }
+
+        Ok(Self {
+            storage: Arc::new(Storage::new(catalog)),
+        })
     }
 
-    /// Extract column names from SELECT query for projection filtering
-    fn extract_selected_columns(&self, query: Option<&str>) -> Option<Vec<String>> {
-        let query_str = query?;
+    /// Runs a statement against the catalog with the session's executor state
+    /// (current database and `FOUND_ROWS()`).
+    pub async fn execute(
+        &self,
+        session: &QueryExecutor,
+        statement: &sqlparser::ast::Statement,
+    ) -> crate::Result<QueryResult> {
+        session
+            .with_storage(self.storage.clone())
+            .execute(statement)
+            .await
+    }
 
-        debug!("Parsing query for column projection: {}", query_str);
-
-        let dialect = MySqlDialect {};
-        let statements = Parser::parse_sql(&dialect, query_str).ok()?;
-
-        if statements.len() != 1 {
-            debug!("Query contains {} statements, expected 1", statements.len());
+    /// Strips the `INFORMATION_SCHEMA.` qualifier from table references so the
+    /// executor resolves them against the catalog. Returns `None` when the query
+    /// does not reference a qualified INFORMATION_SCHEMA table (for example, it
+    /// only mentions the name in a string literal). Only the qualified names are
+    /// replaced; every other byte, string literals included, is kept as sent.
+    pub fn rewrite_query(&self, query: &str) -> Option<CatalogQuery> {
+        let tokens = tokenize(query)?;
+        // Positions of the tokens that are not whitespace or comments.
+        let significant: Vec<usize> = (0..tokens.len())
+            .filter(|&i| !tokens[i].is_trivia())
+            .collect();
+        let mut sql = String::with_capacity(query.len());
+        let mut referenced = Vec::new();
+        let mut copied_to = 0;
+        let mut k = 0;
+        while k < significant.len() {
+            if let [schema, period, table, ..] = significant[k..]
+                && let (Token::Word(schema_word), Token::Period, Token::Word(table_word)) = (
+                    &tokens[schema].token,
+                    &tokens[period].token,
+                    &tokens[table].token,
+                )
+                && schema_word.value.eq_ignore_ascii_case(SCHEMA)
+            {
+                sql.push_str(&query[copied_to..tokens[schema].start]);
+                // Quote the bare name: TABLES and COLUMNS are keywords on their own.
+                sql.push('`');
+                sql.push_str(&table_word.value.replace('`', "``"));
+                sql.push('`');
+                copied_to = tokens[table].end;
+                referenced.push(table_word.value.clone());
+                k += 3;
+                continue;
+            }
+            k += 1;
+        }
+        sql.push_str(&query[copied_to..]);
+        if referenced.is_empty() {
             return None;
         }
-
-        let stmt = &statements[0];
-        let query = match stmt {
-            Statement::Query(q) => q,
-            _ => {
-                debug!("Statement is not a query: {:?}", stmt);
-                return None;
-            }
-        };
-
-        let select = match query.body.as_ref() {
-            sqlparser::ast::SetExpr::Select(s) => s,
-            _ => {
-                debug!("Query body is not a SELECT: {:?}", query.body);
-                return None;
-            }
-        };
-
-        let mut column_names = Vec::new();
-
-        for item in &select.projection {
-            match item {
-                SelectItem::UnnamedExpr(expr) => {
-                    if let sqlparser::ast::Expr::Identifier(ident) = expr {
-                        column_names.push(ident.value.to_uppercase());
-                    } else {
-                        debug!("Unsupported expression in SELECT: {:?}", expr);
-                        return None;
-                    }
-                }
-                SelectItem::ExprWithAlias { expr, alias } => {
-                    if let sqlparser::ast::Expr::Identifier(ident) = expr {
-                        column_names.push(ident.value.to_uppercase());
-                    } else {
-                        column_names.push(alias.value.to_uppercase());
-                    }
-                }
-                SelectItem::Wildcard(_) => {
-                    debug!("Wildcard SELECT found, returning all columns");
-                    return None;
-                }
-                SelectItem::QualifiedWildcard(_, _) => {
-                    debug!("Qualified wildcard SELECT found, returning all columns");
-                    return None;
-                }
-            }
-        }
-
-        debug!("Extracted column names: {:?}", column_names);
-        Some(column_names)
-    }
-
-    /// Filter QueryResult to only include requested columns
-    fn filter_columns(&self, result: QueryResult, requested_columns: &[String]) -> QueryResult {
-        let all_columns: Vec<String> = result.columns.iter().map(|c| c.to_uppercase()).collect();
-
-        // Find indices of requested columns in the original result
-        let mut column_indices = Vec::new();
-        let mut filtered_columns = Vec::new();
-        let mut filtered_column_types = Vec::new();
-
-        for requested_col in requested_columns {
-            if let Some(index) = all_columns.iter().position(|c| c == requested_col) {
-                column_indices.push(index);
-                filtered_columns.push(result.columns[index].clone());
-                filtered_column_types.push(result.column_types[index].clone());
-            } else {
-                debug!(
-                    "Requested column '{}' not found in available columns: {:?}",
-                    requested_col, all_columns
-                );
-            }
-        }
-
-        // Filter rows to only include the requested column values
-        let filtered_rows = result
-            .rows
-            .into_iter()
-            .map(|row| {
-                column_indices
-                    .iter()
-                    .map(|&index| row.get(index).cloned().unwrap_or(Value::Null))
-                    .collect()
-            })
-            .collect();
-
-        QueryResult {
-            columns: filtered_columns,
-            column_types: filtered_column_types,
-            rows: filtered_rows,
-        }
-    }
-
-    /// Add a user table to the information schema
-    pub fn add_user_table(&mut self, table_name: &str, columns: &[crate::database::Column]) {
-        info!("Adding table '{}' to MySQL information_schema", table_name);
-
-        // Store foreign key references
-        for col in columns {
-            if let Some((ref_table, ref_column)) = &col.references {
-                info!(
-                    "Column '{}' in table '{}' has foreign key reference to {}.{}",
-                    col.name, table_name, ref_table, ref_column
-                );
-                self.foreign_keys.push(ForeignKeyInfo {
-                    table_name: table_name.to_string(),
-                    column_name: col.name.clone(),
-                    referenced_table: ref_table.clone(),
-                    referenced_column: ref_column.clone(),
-                });
-            }
-        }
-
-        // Add table info
-        self.tables.push(TableInfo {
-            table_catalog: "def".to_string(),
-            table_schema: "public".to_string(),
-            table_name: table_name.to_string(),
-            table_type: "BASE TABLE".to_string(),
-            engine: "InnoDB".to_string(),
-            version: 10,
-            row_format: "Dynamic".to_string(),
-            table_rows: 0,
-            avg_row_length: 0,
-            data_length: 16384,
-            max_data_length: 0,
-            index_length: 0,
-            data_free: 0,
-            auto_increment: None,
-            create_time: Some("2024-01-01 00:00:00".to_string()),
-            update_time: None,
-            check_time: None,
-            table_collation: "utf8mb4_0900_ai_ci".to_string(),
-            checksum: None,
-            create_options: String::new(),
-            table_comment: String::new(),
-        });
-
-        // Add column info
-        for (pos, col) in columns.iter().enumerate() {
-            let (data_type, column_type, char_max_len, numeric_precision, numeric_scale) =
-                self.sql_type_to_mysql_types(&col.sql_type);
-
-            self.columns.push(ColumnInfo {
-                table_catalog: "def".to_string(),
-                table_schema: "public".to_string(),
-                table_name: table_name.to_string(),
-                column_name: col.name.clone(),
-                ordinal_position: (pos + 1) as i64,
-                column_default: col.default.clone(),
-                is_nullable: if col.nullable { "YES" } else { "NO" }.to_string(),
-                data_type: data_type.to_string(),
-                character_maximum_length: char_max_len,
-                character_octet_length: char_max_len.map(|l| l * 4),
-                numeric_precision,
-                numeric_scale,
-                datetime_precision: if matches!(col.sql_type, SqlType::Timestamp | SqlType::Time) {
-                    Some(6)
-                } else {
-                    None
-                },
-                character_set_name: if matches!(
-                    col.sql_type,
-                    SqlType::Text | SqlType::Varchar(_) | SqlType::Char(_)
-                ) {
-                    Some("utf8mb4".to_string())
-                } else {
-                    None
-                },
-                collation_name: if matches!(
-                    col.sql_type,
-                    SqlType::Text | SqlType::Varchar(_) | SqlType::Char(_)
-                ) {
-                    Some("utf8mb4_0900_ai_ci".to_string())
-                } else {
-                    None
-                },
-                column_type: column_type.to_string(),
-                column_key: if col.primary_key {
-                    "PRI"
-                } else if col.unique {
-                    "UNI"
-                } else {
-                    ""
-                }
-                .to_string(),
-                extra: String::new(),
-                privileges: "select,insert,update,references".to_string(),
-                column_comment: String::new(),
-                generation_expression: String::new(),
-                srs_id: None,
-            });
-        }
-    }
-
-    fn sql_type_to_mysql_types(
-        &self,
-        sql_type: &SqlType,
-    ) -> (&str, String, Option<i64>, Option<i64>, Option<i64>) {
-        match sql_type {
-            SqlType::Integer => ("int", "int".to_string(), None, Some(10), Some(0)),
-            SqlType::BigInt => ("bigint", "bigint".to_string(), None, Some(19), Some(0)),
-            SqlType::Float => ("float", "float".to_string(), None, Some(12), None),
-            SqlType::Double => ("double", "double".to_string(), None, Some(22), None),
-            SqlType::Decimal(p, s) => (
-                "decimal",
-                format!("decimal({},{})", p, s),
-                None,
-                Some(*p as i64),
-                Some(*s as i64),
-            ),
-            SqlType::Boolean => ("tinyint", "tinyint(1)".to_string(), None, Some(1), Some(0)),
-            SqlType::Char(n) => ("char", format!("char({})", n), Some(*n as i64), None, None),
-            SqlType::Varchar(n) => (
-                "varchar",
-                format!("varchar({})", n),
-                Some(*n as i64),
-                None,
-                None,
-            ),
-            SqlType::Text => ("text", "text".to_string(), Some(65535), None, None),
-            SqlType::Date => ("date", "date".to_string(), None, None, None),
-            SqlType::Time => ("time", "time".to_string(), None, None, None),
-            SqlType::Timestamp => ("timestamp", "timestamp".to_string(), None, None, None),
-            SqlType::Uuid => ("varchar", "varchar(36)".to_string(), Some(36), None, None),
-            SqlType::Json => ("json", "json".to_string(), None, None, None),
-        }
-    }
-
-    /// Query the INFORMATION_SCHEMA.TABLES table
-    pub fn query_tables(&self, query: Option<&str>) -> QueryResult {
-        let columns = vec![
-            "TABLE_CATALOG".to_string(),
-            "TABLE_SCHEMA".to_string(),
-            "TABLE_NAME".to_string(),
-            "TABLE_TYPE".to_string(),
-            "ENGINE".to_string(),
-            "VERSION".to_string(),
-            "ROW_FORMAT".to_string(),
-            "TABLE_ROWS".to_string(),
-            "AVG_ROW_LENGTH".to_string(),
-            "DATA_LENGTH".to_string(),
-            "MAX_DATA_LENGTH".to_string(),
-            "INDEX_LENGTH".to_string(),
-            "DATA_FREE".to_string(),
-            "AUTO_INCREMENT".to_string(),
-            "CREATE_TIME".to_string(),
-            "UPDATE_TIME".to_string(),
-            "CHECK_TIME".to_string(),
-            "TABLE_COLLATION".to_string(),
-            "CHECKSUM".to_string(),
-            "CREATE_OPTIONS".to_string(),
-            "TABLE_COMMENT".to_string(),
-        ];
-
-        let column_types = vec![
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::BigInt,
-            SqlType::Varchar(10),
-            SqlType::BigInt,
-            SqlType::BigInt,
-            SqlType::BigInt,
-            SqlType::BigInt,
-            SqlType::BigInt,
-            SqlType::BigInt,
-            SqlType::BigInt,
-            SqlType::Timestamp,
-            SqlType::Timestamp,
-            SqlType::Timestamp,
-            SqlType::Varchar(32),
-            SqlType::BigInt,
-            SqlType::Varchar(255),
-            SqlType::Varchar(2048),
-        ];
-
-        let mut rows = Vec::new();
-        for table in &self.tables {
-            rows.push(vec![
-                Value::Text(table.table_catalog.clone()),
-                Value::Text(table.table_schema.clone()),
-                Value::Text(table.table_name.clone()),
-                Value::Text(table.table_type.clone()),
-                Value::Text(table.engine.clone()),
-                Value::Integer(table.version),
-                Value::Text(table.row_format.clone()),
-                Value::Integer(table.table_rows),
-                Value::Integer(table.avg_row_length),
-                Value::Integer(table.data_length),
-                Value::Integer(table.max_data_length),
-                Value::Integer(table.index_length),
-                Value::Integer(table.data_free),
-                table
-                    .auto_increment
-                    .map(Value::Integer)
-                    .unwrap_or(Value::Null),
-                table
-                    .create_time
-                    .as_ref()
-                    .map(|s| Value::Text(s.clone()))
-                    .unwrap_or(Value::Null),
-                table
-                    .update_time
-                    .as_ref()
-                    .map(|s| Value::Text(s.clone()))
-                    .unwrap_or(Value::Null),
-                table
-                    .check_time
-                    .as_ref()
-                    .map(|s| Value::Text(s.clone()))
-                    .unwrap_or(Value::Null),
-                Value::Text(table.table_collation.clone()),
-                table.checksum.map(Value::Integer).unwrap_or(Value::Null),
-                Value::Text(table.create_options.clone()),
-                Value::Text(table.table_comment.clone()),
-            ]);
-        }
-
-        let result = QueryResult {
-            columns,
-            column_types,
-            rows,
-        };
-
-        // Apply column projection if specified in the query
-        if let Some(selected_columns) = self.extract_selected_columns(query) {
-            self.filter_columns(result, &selected_columns)
-        } else {
-            result
-        }
-    }
-
-    /// Query the INFORMATION_SCHEMA.COLUMNS table
-    pub fn query_columns(&self, query: Option<&str>) -> QueryResult {
-        let columns = vec![
-            "TABLE_CATALOG".to_string(),
-            "TABLE_SCHEMA".to_string(),
-            "TABLE_NAME".to_string(),
-            "COLUMN_NAME".to_string(),
-            "ORDINAL_POSITION".to_string(),
-            "COLUMN_DEFAULT".to_string(),
-            "IS_NULLABLE".to_string(),
-            "DATA_TYPE".to_string(),
-            "CHARACTER_MAXIMUM_LENGTH".to_string(),
-            "CHARACTER_OCTET_LENGTH".to_string(),
-            "NUMERIC_PRECISION".to_string(),
-            "NUMERIC_SCALE".to_string(),
-            "DATETIME_PRECISION".to_string(),
-            "CHARACTER_SET_NAME".to_string(),
-            "COLLATION_NAME".to_string(),
-            "COLUMN_TYPE".to_string(),
-            "COLUMN_KEY".to_string(),
-            "EXTRA".to_string(),
-            "PRIVILEGES".to_string(),
-            "COLUMN_COMMENT".to_string(),
-            "GENERATION_EXPRESSION".to_string(),
-            "SRS_ID".to_string(),
-        ];
-
-        let column_types = vec![
-            SqlType::Varchar(512),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::BigInt,
-            SqlType::Text,
-            SqlType::Varchar(3),
-            SqlType::Varchar(64),
-            SqlType::BigInt,
-            SqlType::BigInt,
-            SqlType::BigInt,
-            SqlType::BigInt,
-            SqlType::BigInt,
-            SqlType::Varchar(32),
-            SqlType::Varchar(32),
-            SqlType::Text,
-            SqlType::Varchar(3),
-            SqlType::Varchar(30),
-            SqlType::Varchar(80),
-            SqlType::Varchar(1024),
-            SqlType::Varchar(512),
-            SqlType::Integer,
-        ];
-
-        let mut rows = Vec::new();
-        for col in &self.columns {
-            rows.push(vec![
-                Value::Text(col.table_catalog.clone()),
-                Value::Text(col.table_schema.clone()),
-                Value::Text(col.table_name.clone()),
-                Value::Text(col.column_name.clone()),
-                Value::Integer(col.ordinal_position),
-                col.column_default
-                    .as_ref()
-                    .map(|s| Value::Text(s.clone()))
-                    .unwrap_or(Value::Null),
-                Value::Text(col.is_nullable.clone()),
-                Value::Text(col.data_type.clone()),
-                col.character_maximum_length
-                    .map(Value::Integer)
-                    .unwrap_or(Value::Null),
-                col.character_octet_length
-                    .map(Value::Integer)
-                    .unwrap_or(Value::Null),
-                col.numeric_precision
-                    .map(Value::Integer)
-                    .unwrap_or(Value::Null),
-                col.numeric_scale.map(Value::Integer).unwrap_or(Value::Null),
-                col.datetime_precision
-                    .map(Value::Integer)
-                    .unwrap_or(Value::Null),
-                col.character_set_name
-                    .as_ref()
-                    .map(|s| Value::Text(s.clone()))
-                    .unwrap_or(Value::Null),
-                col.collation_name
-                    .as_ref()
-                    .map(|s| Value::Text(s.clone()))
-                    .unwrap_or(Value::Null),
-                Value::Text(col.column_type.clone()),
-                Value::Text(col.column_key.clone()),
-                Value::Text(col.extra.clone()),
-                Value::Text(col.privileges.clone()),
-                Value::Text(col.column_comment.clone()),
-                Value::Text(col.generation_expression.clone()),
-                col.srs_id.map(Value::Integer).unwrap_or(Value::Null),
-            ]);
-        }
-
-        let result = QueryResult {
-            columns,
-            column_types,
-            rows,
-        };
-
-        // Apply column projection if specified in the query
-        if let Some(selected_columns) = self.extract_selected_columns(query) {
-            self.filter_columns(result, &selected_columns)
-        } else {
-            result
-        }
-    }
-
-    /// Query INFORMATION_SCHEMA.SCHEMATA
-    pub fn query_schemata(&self, query: Option<&str>) -> QueryResult {
-        let columns = vec![
-            "CATALOG_NAME".to_string(),
-            "SCHEMA_NAME".to_string(),
-            "DEFAULT_CHARACTER_SET_NAME".to_string(),
-            "DEFAULT_COLLATION_NAME".to_string(),
-            "SQL_PATH".to_string(),
-            "DEFAULT_ENCRYPTION".to_string(),
-        ];
-
-        let column_types = vec![
-            SqlType::Varchar(512),
-            SqlType::Varchar(64),
-            SqlType::Varchar(32),
-            SqlType::Varchar(32),
-            SqlType::Varchar(512),
-            SqlType::Varchar(3),
-        ];
-
-        let rows = vec![
-            vec![
-                Value::Text("def".to_string()),
-                Value::Text("public".to_string()),
-                Value::Text("utf8mb4".to_string()),
-                Value::Text("utf8mb4_0900_ai_ci".to_string()),
-                Value::Null,
-                Value::Text("NO".to_string()),
-            ],
-            vec![
-                Value::Text("def".to_string()),
-                Value::Text("information_schema".to_string()),
-                Value::Text("utf8mb3".to_string()),
-                Value::Text("utf8mb3_general_ci".to_string()),
-                Value::Null,
-                Value::Text("NO".to_string()),
-            ],
-            vec![
-                Value::Text("def".to_string()),
-                Value::Text("mysql".to_string()),
-                Value::Text("utf8mb4".to_string()),
-                Value::Text("utf8mb4_0900_ai_ci".to_string()),
-                Value::Null,
-                Value::Text("NO".to_string()),
-            ],
-            vec![
-                Value::Text("def".to_string()),
-                Value::Text("performance_schema".to_string()),
-                Value::Text("utf8mb4".to_string()),
-                Value::Text("utf8mb4_0900_ai_ci".to_string()),
-                Value::Null,
-                Value::Text("NO".to_string()),
-            ],
-        ];
-
-        let result = QueryResult {
-            columns,
-            column_types,
-            rows,
-        };
-
-        // Apply column projection if specified in the query
-        if let Some(selected_columns) = self.extract_selected_columns(query) {
-            self.filter_columns(result, &selected_columns)
-        } else {
-            result
-        }
-    }
-
-    /// Query INFORMATION_SCHEMA.KEY_COLUMN_USAGE for foreign keys
-    /// Columns of `table_name` that are part of its primary key, in ordinal order.
-    fn primary_key_columns<'a>(
-        &'a self,
-        table_name: &'a str,
-    ) -> impl Iterator<Item = &'a ColumnInfo> {
-        self.columns
-            .iter()
-            .filter(move |c| c.table_name == table_name && c.column_key == "PRI")
-    }
-
-    fn project(&self, result: QueryResult, query: Option<&str>) -> QueryResult {
-        match self.extract_selected_columns(query) {
-            Some(selected) => self.filter_columns(result, &selected),
-            None => result,
-        }
-    }
-
-    /// Query INFORMATION_SCHEMA.TABLE_CONSTRAINTS (primary and foreign keys)
-    pub fn query_table_constraints(&self, query: Option<&str>) -> QueryResult {
-        let columns = [
-            "CONSTRAINT_CATALOG",
-            "CONSTRAINT_SCHEMA",
-            "CONSTRAINT_NAME",
-            "TABLE_SCHEMA",
-            "TABLE_NAME",
-            "CONSTRAINT_TYPE",
-            "ENFORCED",
-        ]
-        .map(String::from)
-        .to_vec();
-
-        let column_types = vec![
-            SqlType::Varchar(512),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Varchar(3),
-        ];
-
-        let constraint_row = |name: String, table: &str, kind: &str| {
-            vec![
-                Value::Text("def".to_string()),
-                Value::Text("public".to_string()),
-                Value::Text(name),
-                Value::Text("public".to_string()),
-                Value::Text(table.to_string()),
-                Value::Text(kind.to_string()),
-                Value::Text("YES".to_string()),
+        let all_tables_known = referenced.iter().all(|name| {
+            [
+                "TABLES",
+                "COLUMNS",
+                "SCHEMATA",
+                "TABLE_CONSTRAINTS",
+                "KEY_COLUMN_USAGE",
+                "STATISTICS",
             ]
-        };
-
-        let mut rows = Vec::new();
-        for table in &self.tables {
-            if self.primary_key_columns(&table.table_name).next().is_some() {
-                rows.push(constraint_row(
-                    "PRIMARY".to_string(),
-                    &table.table_name,
-                    "PRIMARY KEY",
-                ));
-            }
-        }
-        for fk in &self.foreign_keys {
-            rows.push(constraint_row(
-                format!("fk_{}_{}", fk.table_name, fk.column_name),
-                &fk.table_name,
-                "FOREIGN KEY",
-            ));
-        }
-
-        self.project(
-            QueryResult {
-                columns,
-                column_types,
-                rows,
-            },
-            query,
-        )
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name))
+        });
+        Some(CatalogQuery {
+            sql,
+            all_tables_known,
+        })
     }
+}
 
-    /// Query INFORMATION_SCHEMA.STATISTICS (one row per primary key column)
-    pub fn query_statistics(&self, query: Option<&str>) -> QueryResult {
-        let columns = [
-            "TABLE_CATALOG",
-            "TABLE_SCHEMA",
-            "TABLE_NAME",
-            "NON_UNIQUE",
-            "INDEX_SCHEMA",
-            "INDEX_NAME",
-            "SEQ_IN_INDEX",
-            "COLUMN_NAME",
-            "COLLATION",
-            "CARDINALITY",
-            "SUB_PART",
-            "PACKED",
-            "NULLABLE",
-            "INDEX_TYPE",
-            "COMMENT",
-            "INDEX_COMMENT",
-            "IS_VISIBLE",
-            "EXPRESSION",
-        ]
-        .map(String::from)
-        .to_vec();
-
-        let column_types = vec![
-            SqlType::Varchar(512),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Integer,
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Integer,
-            SqlType::Varchar(64),
-            SqlType::Varchar(1),
-            SqlType::BigInt,
-            SqlType::BigInt,
-            SqlType::Varchar(10),
-            SqlType::Varchar(3),
-            SqlType::Varchar(16),
-            SqlType::Varchar(16),
-            SqlType::Varchar(1024),
-            SqlType::Varchar(3),
-            SqlType::Text,
-        ];
-
-        let mut rows = Vec::new();
-        for table in &self.tables {
-            for (seq, col) in self.primary_key_columns(&table.table_name).enumerate() {
-                rows.push(vec![
-                    Value::Text("def".to_string()),
-                    Value::Text("public".to_string()),
-                    Value::Text(table.table_name.clone()),
-                    Value::Integer(0),
-                    Value::Text("public".to_string()),
-                    Value::Text("PRIMARY".to_string()),
-                    Value::Integer(seq as i64 + 1),
-                    Value::Text(col.column_name.clone()),
-                    Value::Text("A".to_string()),
-                    Value::Integer(table.table_rows),
-                    Value::Null,
-                    Value::Null,
-                    Value::Text(String::new()),
-                    Value::Text("BTREE".to_string()),
-                    Value::Text(String::new()),
-                    Value::Text(String::new()),
-                    Value::Text("YES".to_string()),
-                    Value::Null,
-                ]);
-            }
-        }
-
-        self.project(
-            QueryResult {
-                columns,
-                column_types,
-                rows,
-            },
-            query,
-        )
+fn catalog_table(name: &str, layout: Layout, rows: Vec<Vec<Value>>) -> crate::Result<Table> {
+    let columns = layout
+        .iter()
+        .map(|(column, sql_type)| Column {
+            name: (*column).to_string(),
+            sql_type: sql_type.clone(),
+            primary_key: false,
+            nullable: true,
+            unique: false,
+            default: None,
+            references: None,
+        })
+        .collect();
+    let mut table = Table::new(name.to_string(), columns);
+    for row in rows {
+        table.insert_row(row)?;
     }
+    Ok(table)
+}
 
-    pub fn query_key_column_usage(&self, query: Option<&str>) -> QueryResult {
-        let columns = vec![
-            "CONSTRAINT_CATALOG".to_string(),
-            "CONSTRAINT_SCHEMA".to_string(),
-            "CONSTRAINT_NAME".to_string(),
-            "TABLE_CATALOG".to_string(),
-            "TABLE_SCHEMA".to_string(),
-            "TABLE_NAME".to_string(),
-            "COLUMN_NAME".to_string(),
-            "ORDINAL_POSITION".to_string(),
-            "POSITION_IN_UNIQUE_CONSTRAINT".to_string(),
-            "REFERENCED_TABLE_SCHEMA".to_string(),
-            "REFERENCED_TABLE_NAME".to_string(),
-            "REFERENCED_COLUMN_NAME".to_string(),
-        ];
-
-        let column_types = vec![
-            SqlType::Varchar(512),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Varchar(512),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Integer,
-            SqlType::Integer,
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-            SqlType::Varchar(64),
-        ];
-
-        let mut rows = Vec::new();
-
-        // Add foreign key constraints from stored foreign keys
-        for fk in &self.foreign_keys {
-            rows.push(vec![
-                Value::Text("def".to_string()),
-                Value::Text("public".to_string()),
-                Value::Text(format!("fk_{}_{}", fk.table_name, fk.column_name)),
-                Value::Text("def".to_string()),
-                Value::Text("public".to_string()),
-                Value::Text(fk.table_name.clone()),
-                Value::Text(fk.column_name.clone()),
-                Value::Integer(1),
-                Value::Integer(1),
-                Value::Text("public".to_string()),
-                Value::Text(fk.referenced_table.clone()),
-                Value::Text(fk.referenced_column.clone()),
-            ]);
-        }
-
-        let result = QueryResult {
-            columns,
-            column_types,
-            rows,
-        };
-
-        // Apply column projection if specified in the query
-        if let Some(selected_columns) = self.extract_selected_columns(query) {
-            self.filter_columns(result, &selected_columns)
+fn column_row(schema: &str, table: &str, pos: usize, col: &Column) -> Vec<Value> {
+    let text = |s: &str| Value::Text(s.to_string());
+    let int_or_null = |v: Option<i64>| v.map_or(Value::Null, Value::Integer);
+    let (data_type, column_type, char_max_len, numeric_precision, numeric_scale) =
+        mysql_type(&col.sql_type);
+    let is_text = matches!(
+        col.sql_type,
+        SqlType::Text | SqlType::Varchar(_) | SqlType::Char(_)
+    );
+    vec![
+        text("def"),
+        text(schema),
+        text(table),
+        text(&col.name),
+        Value::Integer(pos as i64 + 1),
+        col.default.as_deref().map_or(Value::Null, text),
+        text(if col.nullable { "YES" } else { "NO" }),
+        text(data_type),
+        int_or_null(char_max_len),
+        int_or_null(char_max_len.map(|l| l * 4)),
+        int_or_null(numeric_precision),
+        int_or_null(numeric_scale),
+        int_or_null(matches!(col.sql_type, SqlType::Timestamp | SqlType::Time).then_some(6)),
+        if is_text {
+            text("utf8mb4")
         } else {
-            result
-        }
+            Value::Null
+        },
+        if is_text {
+            text(COLLATION)
+        } else {
+            Value::Null
+        },
+        Value::Text(column_type),
+        text(if col.primary_key {
+            "PRI"
+        } else if col.unique {
+            "UNI"
+        } else {
+            ""
+        }),
+        text(""),
+        text("select,insert,update,references"),
+        text(""),
+        text(""),
+        Value::Null,
+    ]
+}
+
+/// DATA_TYPE, COLUMN_TYPE, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION and NUMERIC_SCALE.
+fn mysql_type(sql_type: &SqlType) -> (&'static str, String, Option<i64>, Option<i64>, Option<i64>) {
+    match sql_type {
+        SqlType::Integer => ("int", "int".to_string(), None, Some(10), Some(0)),
+        SqlType::BigInt => ("bigint", "bigint".to_string(), None, Some(19), Some(0)),
+        SqlType::Float => ("float", "float".to_string(), None, Some(12), None),
+        SqlType::Double => ("double", "double".to_string(), None, Some(22), None),
+        SqlType::Decimal(p, s) => (
+            "decimal",
+            format!("decimal({p},{s})"),
+            None,
+            Some(*p as i64),
+            Some(*s as i64),
+        ),
+        SqlType::Boolean => ("tinyint", "tinyint(1)".to_string(), None, Some(1), Some(0)),
+        SqlType::Char(n) => ("char", format!("char({n})"), Some(*n as i64), None, None),
+        SqlType::Varchar(n) => (
+            "varchar",
+            format!("varchar({n})"),
+            Some(*n as i64),
+            None,
+            None,
+        ),
+        SqlType::Text => ("text", "text".to_string(), Some(65535), None, None),
+        SqlType::Date => ("date", "date".to_string(), None, None, None),
+        SqlType::Time => ("time", "time".to_string(), None, None, None),
+        SqlType::Timestamp => ("timestamp", "timestamp".to_string(), None, None, None),
+        SqlType::Uuid => ("varchar", "varchar(36)".to_string(), Some(36), None, None),
+        SqlType::Json => ("json", "json".to_string(), None, None, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn schema() -> MySqlInformationSchema {
+        MySqlInformationSchema::new(&Database::new("shop".to_string())).expect("catalog")
+    }
+
+    #[test]
+    fn rewrite_strips_the_qualifier_and_quotes_the_table() {
+        let rewritten = schema()
+            .rewrite_query(
+                "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'x'",
+            )
+            .expect("qualified reference");
+        assert_eq!(
+            rewritten.sql,
+            "SELECT TABLE_NAME FROM `TABLES` WHERE TABLE_SCHEMA = 'x'"
+        );
+        assert!(rewritten.all_tables_known);
+    }
+
+    #[test]
+    fn rewrite_handles_backticks_and_joins() {
+        let rewritten = schema()
+            .rewrite_query(
+                "SELECT k.COLUMN_NAME FROM `INFORMATION_SCHEMA`.`KEY_COLUMN_USAGE` k \
+                 JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS c ON k.CONSTRAINT_NAME = c.CONSTRAINT_NAME",
+            )
+            .expect("qualified reference");
+        assert_eq!(
+            rewritten.sql,
+            "SELECT k.COLUMN_NAME FROM `KEY_COLUMN_USAGE` k \
+             JOIN `TABLE_CONSTRAINTS` c ON k.CONSTRAINT_NAME = c.CONSTRAINT_NAME"
+        );
+    }
+
+    #[test]
+    fn rewrite_flags_tables_the_catalog_does_not_provide() {
+        let rewritten = schema()
+            .rewrite_query("SELECT * FROM information_schema.ROUTINES")
+            .expect("qualified reference");
+        assert!(!rewritten.all_tables_known);
+    }
+
+    #[test]
+    fn rewrite_keeps_literals_and_comments_byte_for_byte() {
+        let sql =
+            "SELECT 'it''s', 'a\\\\b' /* information_schema.x */ FROM information_schema . TABLES";
+        let rewritten = schema().rewrite_query(sql).expect("qualified reference");
+        assert_eq!(
+            rewritten.sql,
+            "SELECT 'it''s', 'a\\\\b' /* information_schema.x */ FROM `TABLES`"
+        );
+        assert!(rewritten.all_tables_known);
+    }
+
+    #[test]
+    fn a_name_in_a_string_literal_is_not_a_catalog_reference() {
+        assert_eq!(
+            schema().rewrite_query("SELECT * FROM notes WHERE body = 'information_schema.tables'"),
+            None
+        );
     }
 }
