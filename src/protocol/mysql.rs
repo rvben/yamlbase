@@ -8,7 +8,7 @@ use tracing::{debug, info, warn};
 use crate::YamlBaseError;
 use crate::config::Config;
 use crate::database::{Storage, Value};
-use crate::protocol::mysql_binary::MySqlBinaryProtocol;
+use crate::protocol::mysql_binary::{BinaryContext, MySqlBinaryProtocol};
 use crate::protocol::mysql_caching_sha2::{CACHING_SHA2_PLUGIN_NAME, CachingSha2Auth};
 use crate::protocol::mysql_errors::mysql_error_for;
 use crate::protocol::mysql_information_schema::MySqlInformationSchema;
@@ -27,6 +27,7 @@ const COM_QUERY: u8 = 0x03;
 const COM_PING: u8 = 0x0e;
 const COM_STMT_PREPARE: u8 = 0x16;
 const COM_STMT_EXECUTE: u8 = 0x17;
+const COM_STMT_SEND_LONG_DATA: u8 = 0x18;
 const COM_STMT_CLOSE: u8 = 0x19;
 const COM_STMT_RESET: u8 = 0x1a;
 
@@ -270,8 +271,18 @@ impl MySqlProtocol {
                     self.handle_use_database(&mut stream, &mut state, db_name)
                         .await?;
                 }
-                COM_STMT_PREPARE | COM_STMT_EXECUTE | COM_STMT_CLOSE | COM_STMT_RESET => {
+                COM_STMT_PREPARE
+                | COM_STMT_EXECUTE
+                | COM_STMT_SEND_LONG_DATA
+                | COM_STMT_CLOSE
+                | COM_STMT_RESET => {
                     // Handle binary protocol commands
+                    let ctx = BinaryContext {
+                        deprecate_eof: state.capabilities & CLIENT_DEPRECATE_EOF != 0,
+                        status_flags: state.status_flags(),
+                        executor: &self.executor,
+                        catalog: &self.information_schema,
+                    };
                     match self
                         .binary_protocol
                         .handle_binary_command(
@@ -279,6 +290,7 @@ impl MySqlProtocol {
                             &packet[1..],
                             &mut stream,
                             &mut state.sequence_id,
+                            ctx,
                         )
                         .await
                     {
@@ -626,7 +638,7 @@ impl MySqlProtocol {
         }
 
         // Preprocess MySQL-specific syntax
-        let processed_query = self.preprocess_mysql_query(
+        let processed_query = preprocess_mysql_query(
             catalog_query
                 .as_ref()
                 .map_or(query_trimmed, |catalog| catalog.sql.as_str()),
@@ -694,34 +706,6 @@ impl MySqlProtocol {
         }
 
         Ok(())
-    }
-
-    fn preprocess_mysql_query(&self, query: &str) -> String {
-        use once_cell::sync::Lazy;
-        use regex::Regex;
-
-        let mut result = query.to_string();
-
-        // Backtick-quoted identifiers are parsed natively by the MySQL dialect.
-
-        // Handle MySQL-specific functions and syntax
-        static MYSQL_FUNCTION_RE: Lazy<Result<Regex, regex::Error>> =
-            Lazy::new(|| Regex::new(r"(?i)\bIFNULL\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)"));
-
-        if let Ok(ref re) = *MYSQL_FUNCTION_RE {
-            result = re.replace_all(&result, "COALESCE($1, $2)").to_string();
-        }
-
-        // Handle MySQL LIMIT syntax without OFFSET
-        static LIMIT_RE: Lazy<Result<Regex, regex::Error>> =
-            Lazy::new(|| Regex::new(r"(?i)\bLIMIT\s+(\d+)\s*,\s*(\d+)\b"));
-
-        if let Ok(ref re) = *LIMIT_RE {
-            result = re.replace_all(&result, "LIMIT $2 OFFSET $1").to_string();
-        }
-
-        debug!("Preprocessed query: {} -> {}", query, result);
-        result
     }
 
     async fn handle_system_variable_query(
@@ -793,22 +777,21 @@ impl MySqlProtocol {
                     expanded.push_str(&token.to_string());
                 }
             }
-            let statements = match parse_sql_with_dialect(
-                &self.preprocess_mysql_query(&expanded),
-                SqlDialect::MySQL,
-            ) {
-                Ok(statements) if statements.len() == 1 => statements,
-                Ok(_) => {
-                    return self
-                        .send_error(stream, state, 1064, "42000", "Expected one SQL statement")
-                        .await;
-                }
-                Err(error) => {
-                    return self
-                        .send_error(stream, state, 1064, "42000", &error.to_string())
-                        .await;
-                }
-            };
+            let statements =
+                match parse_sql_with_dialect(&preprocess_mysql_query(&expanded), SqlDialect::MySQL)
+                {
+                    Ok(statements) if statements.len() == 1 => statements,
+                    Ok(_) => {
+                        return self
+                            .send_error(stream, state, 1064, "42000", "Expected one SQL statement")
+                            .await;
+                    }
+                    Err(error) => {
+                        return self
+                            .send_error(stream, state, 1064, "42000", &error.to_string())
+                            .await;
+                    }
+                };
             // Metadata recovery is best effort; it must not reject a statement
             // already accepted by the normal preprocessor and parser.
             let original = sqlparser::parser::Parser::parse_sql(&MySqlDialect {}, query)
@@ -1920,6 +1903,35 @@ fn parse_use_target(query: &str) -> Option<String> {
         return None;
     }
     Some(unquoted.to_string())
+}
+
+/// Rewrites MySQL-only syntax into forms the SQL parser and executor understand.
+pub(crate) fn preprocess_mysql_query(query: &str) -> String {
+    use once_cell::sync::Lazy;
+    use regex::Regex;
+
+    let mut result = query.to_string();
+
+    // Backtick-quoted identifiers are parsed natively by the MySQL dialect.
+
+    // Handle MySQL-specific functions and syntax
+    static MYSQL_FUNCTION_RE: Lazy<Result<Regex, regex::Error>> =
+        Lazy::new(|| Regex::new(r"(?i)\bIFNULL\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)"));
+
+    if let Ok(ref re) = *MYSQL_FUNCTION_RE {
+        result = re.replace_all(&result, "COALESCE($1, $2)").to_string();
+    }
+
+    // Handle MySQL LIMIT syntax without OFFSET
+    static LIMIT_RE: Lazy<Result<Regex, regex::Error>> =
+        Lazy::new(|| Regex::new(r"(?i)\bLIMIT\s+(\d+)\s*,\s*(\d+)\b"));
+
+    if let Ok(ref re) = *LIMIT_RE {
+        result = re.replace_all(&result, "LIMIT $2 OFFSET $1").to_string();
+    }
+
+    debug!("Preprocessed query: {} -> {}", query, result);
+    result
 }
 
 /// Splits a query on top-level semicolons, keeping each statement's original
