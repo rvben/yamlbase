@@ -466,7 +466,7 @@ fn _mysql_native_password_auth(auth_data: &[u8], password: &str) -> Vec<u8> {
         .collect()
 }
 
-fn _read_mysql_packet(stream: &mut TcpStream) -> Vec<u8> {
+pub fn _read_mysql_packet(stream: &mut TcpStream) -> Vec<u8> {
     let mut header = [0u8; 4];
     stream
         .read_exact(&mut header)
