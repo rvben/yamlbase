@@ -9,7 +9,13 @@ pub async fn parse_yaml_database(path: &Path) -> crate::Result<(Database, Option
     info!("Parsing YAML database from: {}", path.display());
 
     let content = tokio::fs::read_to_string(path).await?;
-    let yaml_db: YamlDatabase = serde_yaml::from_str(&content)?;
+    parse_yaml_database_str(&content)
+}
+
+/// Builds a database from YAML text: the schema, every row and the auth
+/// settings, with the same validation as loading the file.
+pub fn parse_yaml_database_str(content: &str) -> crate::Result<(Database, Option<AuthConfig>)> {
+    let yaml_db: YamlDatabase = serde_yaml::from_str(content)?;
 
     let auth_config = yaml_db.database.auth.clone();
     let mut database = Database::new(yaml_db.database.name.clone());

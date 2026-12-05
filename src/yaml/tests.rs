@@ -63,6 +63,39 @@ tables:
 }
 
 #[test]
+fn test_parse_yaml_database_str_builds_rows_and_validates() {
+    let yaml_content = r#"
+database:
+  name: "str_db"
+  auth:
+    username: "u"
+    password: "p"
+
+tables:
+  users:
+    columns:
+      id: "INTEGER PRIMARY KEY"
+      name: "VARCHAR(100) NOT NULL"
+    data:
+      - id: 1
+        name: "Ann"
+      - id: 2
+        name: "Bo"
+"#;
+
+    let (database, auth) = crate::yaml::parse_yaml_database_str(yaml_content).unwrap();
+    assert_eq!(database.name, "str_db");
+    assert_eq!(auth.unwrap().username, "u");
+    let users = database.get_table("users").unwrap();
+    assert_eq!(users.rows.len(), 2);
+
+    // A row missing a non-nullable column without a default is rejected,
+    // not loaded with an empty value.
+    let missing = yaml_content.replace("        name: \"Bo\"\n", "");
+    assert!(crate::yaml::parse_yaml_database_str(&missing).is_err());
+}
+
+#[test]
 fn test_auth_config_serialization() {
     let auth = AuthConfig {
         username: "user".to_string(),
