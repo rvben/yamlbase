@@ -77,6 +77,10 @@ jobs:
           path: target
           key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
 
+      - name: Rebuild yamlbase over the cached dependencies
+        if: matrix.os == 'windows-latest'
+        run: make clean-package
+
       - name: Run CI checks
         run: make ci
         if: matrix.rust == 'stable'
