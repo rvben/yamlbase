@@ -285,6 +285,19 @@ impl ExtendedProtocol {
         Ok(())
     }
 
+    /// The result of a catalog query, answered by the catalog router. Describe
+    /// and Execute both route through here, so the RowDescription a client
+    /// receives matches the rows Execute sends.
+    fn route_catalog(
+        &self,
+        statement: &sqlparser::ast::Statement,
+    ) -> crate::Result<Option<QueryResult>> {
+        match &self.catalog_router {
+            Some(router) => router.route_statement(statement),
+            None => Ok(None),
+        }
+    }
+
     pub async fn handle_describe(
         &self,
         stream: &mut TcpStream,
@@ -323,7 +336,10 @@ impl ExtendedProtocol {
 
                     // For SELECT queries, we need to describe the result
                     if !stmt.parsed_statements.is_empty() {
-                        if let sqlparser::ast::Statement::Query(query) = &stmt.parsed_statements[0]
+                        if let Some(result) = self.route_catalog(&stmt.parsed_statements[0])? {
+                            send_row_description(stream, &result).await?;
+                        } else if let sqlparser::ast::Statement::Query(query) =
+                            &stmt.parsed_statements[0]
                         {
                             // Try to extract column information from the query
                             if let sqlparser::ast::SetExpr::Select(select) = &*query.body {
@@ -360,7 +376,11 @@ impl ExtendedProtocol {
                 if let Some(portal) = self.portals.get(name) {
                     // For SELECT queries, describe the result
                     if !portal.statement.parsed_statements.is_empty() {
-                        if let sqlparser::ast::Statement::Query(_) =
+                        if let Some(result) =
+                            self.route_catalog(&portal.statement.parsed_statements[0])?
+                        {
+                            send_row_description(stream, &result).await?;
+                        } else if let sqlparser::ast::Statement::Query(_) =
                             &portal.statement.parsed_statements[0]
                         {
                             match executor
@@ -452,17 +472,12 @@ impl ExtendedProtocol {
             debug!("Query after parameter substitution: {:?}", statement);
 
             // Check if this is a catalog query first
-            let result = if let Some(catalog_router) = &self.catalog_router {
-                if let Some(catalog_result) = catalog_router.route_statement(&statement)? {
+            let result = match self.route_catalog(&statement)? {
+                Some(catalog_result) => {
                     debug!("Catalog query handled by catalog router");
                     catalog_result
-                } else {
-                    // Not a catalog query, execute normally
-                    executor.execute(&statement).await?
                 }
-            } else {
-                // No catalog router, execute normally
-                executor.execute(&statement).await?
+                None => executor.execute(&statement).await?,
             };
 
             debug!(
