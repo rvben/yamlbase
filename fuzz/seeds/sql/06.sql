@@ -1,0 +1,1 @@
+SELECT name FROM users WHERE email LIKE '%@example.com' AND id IN (1, 3)

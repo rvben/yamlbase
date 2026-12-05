@@ -1,0 +1,1 @@
+SELECT CAST(balance AS INTEGER), CAST('42' AS INTEGER), CAST(created AS DATE) FROM users

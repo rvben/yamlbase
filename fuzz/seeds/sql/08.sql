@@ -1,0 +1,1 @@
+SELECT CASE WHEN balance > 0 THEN 'pos' WHEN balance < 0 THEN 'neg' ELSE 'zero' END FROM users

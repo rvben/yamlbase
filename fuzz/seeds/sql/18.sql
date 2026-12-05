@@ -1,0 +1,1 @@
+SELECT name, ROW_NUMBER() OVER (ORDER BY balance) FROM users

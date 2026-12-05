@@ -1,0 +1,1 @@
+SELECT id, name FROM users WHERE active = true ORDER BY name DESC LIMIT 2 OFFSET 1

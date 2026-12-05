@@ -1,66 +1,54 @@
-# Fuzz Testing for YamlBase
+# Fuzz testing
 
-This directory contains fuzz tests for YamlBase using cargo-fuzz.
+cargo-fuzz harnesses for yamlbase's own input handling.
+
+| Target | Input | What it exercises |
+|--------|-------|-------------------|
+| `sql`  | SQL text | Parsing in the PostgreSQL, MySQL and generic dialects, then running every statement that parses through `QueryExecutor` against a small fixed database |
+| `yaml` | A database file | `parse_yaml_database_str`: YAML deserialization, column type definitions, value conversion and row validation |
+
+Errors are expected for most inputs. A panic, crash or hang is a finding.
 
 ## Prerequisites
 
-1. Install the nightly Rust toolchain (required for fuzzing):
 ```bash
-rustup install nightly
-```
-
-2. Install cargo-fuzz:
-```bash
+rustup toolchain install nightly --profile minimal
 cargo install cargo-fuzz
 ```
 
-## Fuzz Targets
-
-We have several fuzz targets to test different components:
-
-1. **fuzz_sql_parser** - Tests SQL query parsing and execution
-2. **fuzz_yaml_parser** - Tests YAML parsing for database configuration
-3. **fuzz_mysql_protocol** - Tests MySQL protocol packet parsing
-4. **fuzz_filter_parser** - Tests WHERE clause expression parsing
-
-## Running Fuzz Tests
-
-To run a specific fuzz target:
+## Running
 
 ```bash
-# Run SQL parser fuzzing (uses nightly automatically)
-cargo +nightly fuzz run fuzz_sql_parser
-
-# Run with a specific timeout (in seconds)
-cargo +nightly fuzz run fuzz_sql_parser -- -max_total_time=60
-
-# Run with more threads
-cargo +nightly fuzz run fuzz_sql_parser -- -jobs=4
+make fuzz                 # both targets, 60 seconds each
+make fuzz FUZZ_TIME=600   # longer runs
 ```
 
-## Analyzing Crashes
+`make fuzz` passes `--target` for the host explicitly, because cargo-fuzz
+otherwise builds for the triple cargo-fuzz itself was built for. If your
+toolchain manager ignores `+nightly`, override the cargo command, for
+example `make fuzz FUZZ_CARGO="mise x rust@nightly -- cargo"`.
 
-If fuzzing finds a crash, it will be saved in `fuzz/artifacts/`. To reproduce:
+A run that fuzzed ends with `Done N runs in S second(s)`. A green exit
+without that line means the harness never ran.
+
+## Seeds and corpus
+
+- `sql` starts from `fuzz/seeds/sql/`, one query per file, written against
+  the harness's fixture tables (`users`, `orders`).
+- `yaml` starts from `examples/`, the example database files.
+
+New interesting inputs are written to `fuzz/corpus/<target>/`, which is
+not committed. Without seeds the YAML fuzzer rarely produces a table with
+rows, so row loading goes untested: keep the seeds.
+
+## Crashes
+
+Crashing inputs are saved in `fuzz/artifacts/<target>/`. To reproduce or
+minimize one:
 
 ```bash
-# Reproduce a crash
-cargo fuzz run fuzz_sql_parser fuzz/artifacts/fuzz_sql_parser/crash-xxxxx
-
-# Minimize a crash input
-cargo fuzz tmin fuzz_sql_parser fuzz/artifacts/fuzz_sql_parser/crash-xxxxx
+cargo +nightly fuzz run --target "$(rustc -vV | sed -n 's/^host: //p')" yaml fuzz/artifacts/yaml/crash-<hash>
+cargo +nightly fuzz tmin --target "$(rustc -vV | sed -n 's/^host: //p')" yaml fuzz/artifacts/yaml/crash-<hash>
 ```
 
-## Coverage
-
-To see code coverage achieved by fuzzing:
-
-```bash
-cargo fuzz coverage fuzz_sql_parser
-```
-
-## Tips
-
-1. Start with short runs (60 seconds) to find obvious bugs
-2. Use longer runs (hours/days) to find deeper issues
-3. Save interesting inputs in corpus directories for regression testing
-4. Consider running different fuzz targets in parallel on different cores
+Turn a fixed crash into a regression test next to the code it hit.

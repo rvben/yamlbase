@@ -1,0 +1,1 @@
+SELECT DATEADD('day', 30, birthday), DATEDIFF('month', birthday, '2024-01-01') FROM users

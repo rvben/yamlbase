@@ -1,0 +1,1 @@
+SELECT EXTRACT(YEAR FROM birthday), DATE_TRUNC('month', created) FROM users

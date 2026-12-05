@@ -1,0 +1,1 @@
+SELECT COALESCE(email, 'none'), NULLIF(name, 'Ann'), UPPER(name), LENGTH(name), SUBSTRING(name, 1, 2) FROM users

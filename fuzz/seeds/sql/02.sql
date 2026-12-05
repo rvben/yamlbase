@@ -1,0 +1,1 @@
+SELECT COUNT(*), SUM(balance), AVG(balance), MIN(created), MAX(birthday) FROM users

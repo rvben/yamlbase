@@ -1,0 +1,1 @@
+WITH big AS (SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id) SELECT * FROM big WHERE total > 10
