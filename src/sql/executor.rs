@@ -236,7 +236,10 @@ impl QueryExecutor {
 
         // Handle SELECT without FROM (e.g., SELECT 1, SELECT @@version)
         if select.from.is_empty() {
-            return self.execute_select_without_from(select).await;
+            let mut result = self.execute_select_without_from(select).await?;
+            result.rows =
+                apply_limit_offset(result.rows, query.limit.as_ref(), query.offset.as_ref())?;
+            return Ok(result);
         }
 
         // Check if query has joins or derived tables
@@ -320,12 +323,9 @@ impl QueryExecutor {
         // DISTINCT preserves the first occurrence and therefore the sort order.
         let sorted_rows = self.apply_distinct(sorted_rows, &select.distinct, &columns)?;
 
-        // Apply LIMIT and OFFSET
-        let final_rows = if let Some(limit_expr) = &query.limit {
-            self.apply_limit(sorted_rows, limit_expr)?
-        } else {
-            sorted_rows
-        };
+        // Apply OFFSET and LIMIT
+        let final_rows =
+            apply_limit_offset(sorted_rows, query.limit.as_ref(), query.offset.as_ref())?;
 
         // Get column types
         let column_types = columns
@@ -481,10 +481,8 @@ impl QueryExecutor {
             result_rows = self.sort_rows(result_rows, &order_by.exprs, &col_info)?;
         }
 
-        // Apply LIMIT if present
-        if let Some(limit_expr) = &query.limit {
-            result_rows = self.apply_limit(result_rows, limit_expr)?;
-        }
+        // Apply OFFSET and LIMIT
+        result_rows = apply_limit_offset(result_rows, query.limit.as_ref(), query.offset.as_ref())?;
 
         Ok(QueryResult {
             columns: left_result.columns,
@@ -1129,12 +1127,9 @@ impl QueryExecutor {
             distinct_rows
         };
 
-        // Apply LIMIT and OFFSET
-        let final_rows = if let Some(limit_expr) = &query.limit {
-            self.apply_limit(sorted_rows, limit_expr)?
-        } else {
-            sorted_rows
-        };
+        // Apply OFFSET and LIMIT
+        let final_rows =
+            apply_limit_offset(sorted_rows, query.limit.as_ref(), query.offset.as_ref())?;
 
         // Get column types
         let column_types = columns
@@ -7566,61 +7561,6 @@ impl QueryExecutor {
         Ok(table)
     }
 
-    fn apply_limit(&self, rows: Vec<Vec<Value>>, limit: &Expr) -> crate::Result<Vec<Vec<Value>>> {
-        if let Expr::Value(sqlparser::ast::Value::Number(n, _)) = limit {
-            // Enhanced validation for LIMIT clause edge cases
-
-            // Check for negative values first
-            if n.starts_with('-') {
-                return Err(YamlBaseError::Database {
-                    message: "LIMIT value must be non-negative".to_string(),
-                });
-            }
-
-            // Validate numeric format and range
-            let limit_val: usize = match n.parse::<i64>() {
-                Ok(val) if val < 0 => {
-                    return Err(YamlBaseError::Database {
-                        message: "LIMIT value must be non-negative".to_string(),
-                    });
-                }
-                Ok(val) if val > 1_000_000_000 => {
-                    return Err(YamlBaseError::Database {
-                        message: "LIMIT value too large (maximum: 1,000,000,000)".to_string(),
-                    });
-                }
-                Ok(val) => val as usize,
-                Err(_) => {
-                    // Try parsing as u64 to catch overflow cases
-                    match n.parse::<u64>() {
-                        Ok(val) if val > 1_000_000_000 => {
-                            return Err(YamlBaseError::Database {
-                                message: "LIMIT value too large (maximum: 1,000,000,000)"
-                                    .to_string(),
-                            });
-                        }
-                        Ok(_) | Err(_) => {
-                            return Err(YamlBaseError::Database {
-                                message: format!(
-                                    "Invalid LIMIT value: '{}' - must be a non-negative integer",
-                                    n
-                                ),
-                            });
-                        }
-                    }
-                }
-            };
-
-            // Apply the validated limit
-            Ok(rows.into_iter().take(limit_val).collect())
-        } else {
-            Err(YamlBaseError::NotImplemented(
-                "LIMIT clause supports only numeric literals (expressions not yet supported)"
-                    .to_string(),
-            ))
-        }
-    }
-
     /// Safe string concatenation with memory limits and proper NULL handling
     fn safe_string_concat(&self, left: &Value, right: &Value) -> crate::Result<Value> {
         const MAX_CONCAT_LENGTH: usize = 10_000_000; // 10MB limit for string concatenation
@@ -7763,7 +7703,7 @@ impl QueryExecutor {
         &self,
         _db: &Database,
         select: &Select,
-        _query: &Query,
+        query: &Query,
         table: &Table,
         table_name: &str,
     ) -> crate::Result<QueryResult> {
@@ -7782,7 +7722,7 @@ impl QueryExecutor {
                     .await?;
 
                 // Apply ORDER BY to GROUP BY results
-                if let Some(order_by) = &_query.order_by {
+                if let Some(order_by) = &query.order_by {
                     // Create column info for sorting
                     let col_info: Vec<(String, usize)> = result
                         .columns
@@ -7795,11 +7735,9 @@ impl QueryExecutor {
                     result.rows = sorted_rows;
                 }
 
-                // Apply LIMIT and OFFSET
-                if let Some(limit_expr) = &_query.limit {
-                    let limit_rows = self.apply_limit(result.rows, limit_expr)?;
-                    result.rows = limit_rows;
-                }
+                // Apply OFFSET and LIMIT
+                result.rows =
+                    apply_limit_offset(result.rows, query.limit.as_ref(), query.offset.as_ref())?;
 
                 return Ok(result);
             }
@@ -7852,7 +7790,11 @@ impl QueryExecutor {
         Ok(QueryResult {
             columns,
             column_types,
-            rows: vec![row_values],
+            rows: apply_limit_offset(
+                vec![row_values],
+                query.limit.as_ref(),
+                query.offset.as_ref(),
+            )?,
         })
     }
 
@@ -12890,11 +12832,9 @@ impl QueryExecutor {
                     )?;
                 }
 
-                // Apply LIMIT if present
-                if let Some(Expr::Value(sqlparser::ast::Value::Number(n, _))) = &query.limit {
-                    let limit_count = n.parse::<usize>().unwrap_or(0);
-                    result_rows.truncate(limit_count);
-                }
+                // Apply OFFSET and LIMIT
+                result_rows =
+                    apply_limit_offset(result_rows, query.limit.as_ref(), query.offset.as_ref())?;
 
                 // Check if we have GROUP BY
                 if !matches!(select.group_by, GroupByExpr::Expressions(ref exprs, _) if exprs.is_empty())
@@ -13073,11 +13013,9 @@ impl QueryExecutor {
                     self.sort_rows_with_columns(&result.rows, &result.columns, &order_by.exprs)?;
             }
 
-            // Apply LIMIT
-            if let Some(Expr::Value(sqlparser::ast::Value::Number(n, _))) = &query.limit {
-                let limit_count = n.parse::<usize>().unwrap_or(0);
-                result.rows.truncate(limit_count);
-            }
+            // Apply OFFSET and LIMIT
+            result.rows =
+                apply_limit_offset(result.rows, query.limit.as_ref(), query.offset.as_ref())?;
 
             Ok(result)
         } else {
@@ -13097,11 +13035,9 @@ impl QueryExecutor {
                     )?;
                 }
 
-                // Apply LIMIT
-                if let Some(Expr::Value(sqlparser::ast::Value::Number(n, _))) = &query.limit {
-                    let limit_count = n.parse::<usize>().unwrap_or(0);
-                    result.rows.truncate(limit_count);
-                }
+                // Apply OFFSET and LIMIT
+                result.rows =
+                    apply_limit_offset(result.rows, query.limit.as_ref(), query.offset.as_ref())?;
 
                 Ok(result)
             } else {
@@ -14938,11 +14874,8 @@ impl QueryExecutor {
             rows = self.sort_rows_with_columns(&rows, &columns, &order_by.exprs)?;
         }
 
-        // Apply LIMIT
-        if let Some(Expr::Value(sqlparser::ast::Value::Number(n, _))) = &query.limit {
-            let limit_count = n.parse::<usize>().unwrap_or(0);
-            rows.truncate(limit_count);
-        }
+        // Apply OFFSET and LIMIT
+        rows = apply_limit_offset(rows, query.limit.as_ref(), query.offset.as_ref())?;
 
         // Apply projection (SELECT clause)
         debug!(
@@ -15584,6 +15517,49 @@ impl QueryExecutor {
                 }
             }
         }
+    }
+}
+
+/// Applies a query's OFFSET and then its LIMIT to `rows`, as SQL requires.
+/// MySQL's `LIMIT offset, count` arrives here as both clauses, and an OFFSET
+/// without a LIMIT skips rows and keeps the rest.
+pub(crate) fn apply_limit_offset<T>(
+    rows: Vec<T>,
+    limit: Option<&Expr>,
+    offset: Option<&sqlparser::ast::Offset>,
+) -> crate::Result<Vec<T>> {
+    let skip = match offset {
+        Some(offset) => row_count(&offset.value, "OFFSET")?,
+        None => 0,
+    };
+    let take = match limit {
+        Some(limit) => row_count(limit, "LIMIT")?,
+        None => usize::MAX,
+    };
+    Ok(rows.into_iter().skip(skip).take(take).collect())
+}
+
+/// The row count a LIMIT or OFFSET clause names: a non-negative integer literal.
+fn row_count(expr: &Expr, clause: &str) -> crate::Result<usize> {
+    const MAX_ROWS: u64 = 1_000_000_000;
+    let Expr::Value(sqlparser::ast::Value::Number(n, _)) = expr else {
+        return Err(YamlBaseError::NotImplemented(format!(
+            "{clause} clause supports only numeric literals (expressions not yet supported)"
+        )));
+    };
+    if n.starts_with('-') {
+        return Err(YamlBaseError::Database {
+            message: format!("{clause} value must be non-negative"),
+        });
+    }
+    match n.parse::<u64>() {
+        Ok(value) if value <= MAX_ROWS => Ok(value as usize),
+        Ok(_) => Err(YamlBaseError::Database {
+            message: format!("{clause} value too large (maximum: 1,000,000,000)"),
+        }),
+        Err(_) => Err(YamlBaseError::Database {
+            message: format!("Invalid {clause} value: '{n}' - must be a non-negative integer"),
+        }),
     }
 }
 

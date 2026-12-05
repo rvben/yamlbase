@@ -1,6 +1,6 @@
 use crate::YamlBaseError;
 use crate::database::Value;
-use crate::sql::executor::QueryResult;
+use crate::sql::executor::{QueryResult, apply_limit_offset};
 use sqlparser::ast::{
     BinaryOperator, Expr, OrderByExpr, Select, SelectItem, SetExpr, Statement, TableFactor,
 };
@@ -98,7 +98,12 @@ impl CatalogRouter {
                 .flat_map(|ob| ob.exprs.iter())
                 .cloned()
                 .collect::<Vec<_>>();
-            return self.handle_select(select, query.limit.as_ref(), &order_by_exprs);
+            let Some(mut result) = self.handle_select(select, &order_by_exprs)? else {
+                return Ok(None);
+            };
+            result.rows =
+                apply_limit_offset(result.rows, query.limit.as_ref(), query.offset.as_ref())?;
+            return Ok(Some(result));
         }
 
         Ok(None)
@@ -107,7 +112,6 @@ impl CatalogRouter {
     fn handle_select(
         &self,
         select: &Select,
-        limit: Option<&Expr>,
         order_by: &[OrderByExpr],
     ) -> crate::Result<Option<QueryResult>> {
         // Extract table information from FROM clause
@@ -120,7 +124,6 @@ impl CatalogRouter {
                             &table,
                             &select.projection,
                             select.selection.as_ref(),
-                            limit,
                             order_by,
                         );
                     }
@@ -129,7 +132,6 @@ impl CatalogRouter {
                             &table,
                             &select.projection,
                             select.selection.as_ref(),
-                            limit,
                             order_by,
                         );
                     }
@@ -175,7 +177,6 @@ impl CatalogRouter {
         table: &str,
         projection: &[SelectItem],
         where_clause: Option<&Expr>,
-        limit: Option<&Expr>,
         order_by: &[OrderByExpr],
     ) -> crate::Result<Option<QueryResult>> {
         let table_lower = table.to_lowercase();
@@ -221,11 +222,6 @@ impl CatalogRouter {
             result = self.apply_order_by(result, order_by)?;
         }
 
-        // Apply LIMIT
-        if let Some(limit_expr) = limit {
-            result = self.apply_limit(result, limit_expr)?;
-        }
-
         Ok(Some(result))
     }
 
@@ -234,7 +230,6 @@ impl CatalogRouter {
         table: &str,
         projection: &[SelectItem],
         where_clause: Option<&Expr>,
-        limit: Option<&Expr>,
         order_by: &[OrderByExpr],
     ) -> crate::Result<Option<QueryResult>> {
         let table_lower = table.to_lowercase();
@@ -266,11 +261,6 @@ impl CatalogRouter {
         // Apply ORDER BY
         if !order_by.is_empty() {
             result = self.apply_order_by(result, order_by)?;
-        }
-
-        // Apply LIMIT
-        if let Some(limit_expr) = limit {
-            result = self.apply_limit(result, limit_expr)?;
         }
 
         Ok(Some(result))
@@ -613,19 +603,6 @@ impl CatalogRouter {
             column_types: selected_types,
             rows: projected_rows,
         })
-    }
-
-    fn apply_limit(
-        &self,
-        mut result: QueryResult,
-        limit_expr: &Expr,
-    ) -> crate::Result<QueryResult> {
-        if let Expr::Value(sqlparser::ast::Value::Number(n, _)) = limit_expr
-            && let Ok(limit) = n.parse::<usize>()
-        {
-            result.rows.truncate(limit);
-        }
-        Ok(result)
     }
 
     fn apply_order_by(
@@ -1514,6 +1491,17 @@ impl CatalogRouter {
 
     /// Route a parsed statement (used by extended protocol)
     pub fn route_statement(&self, statement: &Statement) -> crate::Result<Option<QueryResult>> {
+        let Some(mut result) = self.route_catalog_statement(statement)? else {
+            return Ok(None);
+        };
+        if let Statement::Query(query) = statement {
+            result.rows =
+                apply_limit_offset(result.rows, query.limit.as_ref(), query.offset.as_ref())?;
+        }
+        Ok(Some(result))
+    }
+
+    fn route_catalog_statement(&self, statement: &Statement) -> crate::Result<Option<QueryResult>> {
         use tracing::debug;
 
         debug!("CatalogRouter routing parsed statement: {:?}", statement);
@@ -1654,5 +1642,78 @@ impl CatalogRouter {
 
         // Default to true if we can't evaluate
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::{Column, Database, Storage, Table};
+    use crate::protocol::shared_catalog::SharedCatalogState;
+    use crate::yaml::schema::SqlType;
+    use std::sync::Arc;
+
+    async fn router_with_tables(names: &[&str]) -> CatalogRouter {
+        let mut db = Database::new("shop".to_string());
+        for name in names {
+            let column = Column {
+                name: "id".to_string(),
+                sql_type: SqlType::Integer,
+                primary_key: true,
+                nullable: false,
+                unique: true,
+                default: None,
+                references: None,
+            };
+            db.add_table(Table::new(name.to_string(), vec![column]))
+                .unwrap();
+        }
+        SharedCatalogState::new(Arc::new(Storage::new(db)))
+            .await
+            .unwrap()
+            .catalog_router
+    }
+
+    fn rows(router: &CatalogRouter, sql: &str) -> Vec<Vec<Value>> {
+        let statement = crate::sql::parse_sql(sql).unwrap().remove(0);
+        router
+            .route_statement(&statement)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{sql} is a catalog query"))
+            .rows
+    }
+
+    #[tokio::test]
+    async fn route_statement_applies_limit_and_offset() {
+        let router = router_with_tables(&["a", "b", "c"]).await;
+
+        for table in ["information_schema.tables", "pg_catalog.pg_tables"] {
+            let all = rows(&router, &format!("SELECT * FROM {table}"));
+            assert!(all.len() >= 3, "{table}");
+            assert_eq!(
+                rows(&router, &format!("SELECT * FROM {table} OFFSET 1")),
+                all[1..],
+                "{table}"
+            );
+            assert_eq!(
+                rows(&router, &format!("SELECT * FROM {table} LIMIT 1 OFFSET 2")),
+                all[2..3],
+                "{table}"
+            );
+            assert_eq!(
+                rows(&router, &format!("SELECT * FROM {table} LIMIT 2")),
+                all[..2],
+                "{table}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn route_statement_rejects_a_negative_offset() {
+        let router = router_with_tables(&["a"]).await;
+        let statement = crate::sql::parse_sql("SELECT * FROM pg_catalog.pg_tables OFFSET -1")
+            .unwrap()
+            .remove(0);
+        assert!(router.route_statement(&statement).is_err());
     }
 }
