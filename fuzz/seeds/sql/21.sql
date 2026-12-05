@@ -1,0 +1,1 @@
+SELECT ROUND(balance, 1), ABS(balance), CEIL(amount), FLOOR(amount) FROM users, orders

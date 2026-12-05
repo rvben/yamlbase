@@ -1,0 +1,1 @@
+SELECT DISTINCT user_id FROM orders WHERE note IS NOT NULL

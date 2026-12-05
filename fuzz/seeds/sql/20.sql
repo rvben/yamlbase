@@ -1,0 +1,1 @@
+SELECT CONCAT(name, '-', id), TRIM('  x  '), REPLACE(name, 'n', 'N') FROM users

@@ -151,27 +151,19 @@ ci: fmt-check check lint build test
 audit:
 	cargo audit
 
-# Run fuzz tests (requires nightly Rust)
-fuzz:
-	@echo "Running fuzz tests (requires nightly Rust)..."
-	@if ! rustup toolchain list | grep -q nightly; then \
-		echo "Installing nightly toolchain..."; \
-		rustup install nightly; \
-	fi
-	@if ! command -v cargo-fuzz >/dev/null 2>&1; then \
-		echo "Installing cargo-fuzz..."; \
-		cargo install cargo-fuzz; \
-	fi
-	@echo "Running SQL parser fuzzing for 60 seconds..."
-	cargo +nightly fuzz run fuzz_sql_parser -- -max_total_time=60
+# Fuzz the SQL executor and the YAML loader for FUZZ_TIME seconds each
+# (requires a nightly toolchain and cargo-fuzz; see fuzz/README.md). New
+# inputs go to fuzz/corpus/ (ignored); the checked-in seeds are read-only.
+FUZZ_TIME ?= 60
+FUZZ_CARGO ?= cargo +nightly
+FUZZ_HOST := $(shell rustc -vV | sed -n 's/^host: //p')
 
-# Run all fuzz targets for a short time
-fuzz-all:
-	@echo "Running all fuzz targets for 30 seconds each..."
-	cargo +nightly fuzz run fuzz_sql_parser -- -max_total_time=30
-	cargo +nightly fuzz run fuzz_yaml_parser -- -max_total_time=30
-	cargo +nightly fuzz run fuzz_mysql_protocol -- -max_total_time=30
-	cargo +nightly fuzz run fuzz_filter_parser -- -max_total_time=30
+# fuzz/ is also a directory, so the target must be phony to run at all.
+.PHONY: fuzz
+fuzz:
+	mkdir -p fuzz/corpus/sql fuzz/corpus/yaml
+	$(FUZZ_CARGO) fuzz run --target $(FUZZ_HOST) sql fuzz/corpus/sql fuzz/seeds/sql -- -max_total_time=$(FUZZ_TIME)
+	$(FUZZ_CARGO) fuzz run --target $(FUZZ_HOST) yaml fuzz/corpus/yaml examples -- -max_total_time=$(FUZZ_TIME)
 
 # Test with PostgreSQL client
 test-postgres:
@@ -317,8 +309,7 @@ help:
 	@echo "  make check                - Type check the code"
 	@echo "  make ci                   - Run all CI checks"
 	@echo "  make audit                - Run security audit"
-	@echo "  make fuzz                 - Run fuzz testing (requires nightly)"
-	@echo "  make fuzz-all             - Run all fuzz targets"
+	@echo "  make fuzz                 - Fuzz the SQL executor and YAML loader (requires nightly)"
 	@echo ""
 	@echo "Docker:"
 	@echo "  make docker-build         - Build Docker image (current platform)"

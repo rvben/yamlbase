@@ -1,0 +1,1 @@
+SELECT name FROM users WHERE id BETWEEN 1 AND 2 OR email IS NULL

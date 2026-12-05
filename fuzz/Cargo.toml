@@ -2,20 +2,19 @@
 name = "yamlbase-fuzz"
 version = "0.0.0"
 publish = false
-edition = "2021"
+edition = "2024"
 
 [package.metadata]
 cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-tokio = { version = "1", features = ["rt", "macros"] }
-sqlparser = "0.36"
+tokio = { version = "1", features = ["rt"] }
 
 [dependencies.yamlbase]
 path = ".."
 
-# Prevent this from interfering with workspaces
+# Keep the fuzz crate out of the parent package's workspace.
 [workspace]
 members = ["."]
 
@@ -23,55 +22,15 @@ members = ["."]
 debug = 1
 
 [[bin]]
-name = "fuzz_sql_parser"
-path = "fuzz_targets/fuzz_sql_parser.rs"
+name = "sql"
+path = "fuzz_targets/sql.rs"
 test = false
 doc = false
+bench = false
 
 [[bin]]
-name = "fuzz_yaml_parser"
-path = "fuzz_targets/fuzz_yaml_parser.rs"
+name = "yaml"
+path = "fuzz_targets/yaml.rs"
 test = false
 doc = false
-
-[[bin]]
-name = "fuzz_mysql_protocol"
-path = "fuzz_targets/fuzz_mysql_protocol.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "fuzz_filter_parser"
-path = "fuzz_targets/fuzz_filter_parser.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "fuzz_sql_injection"
-path = "fuzz_targets/fuzz_sql_injection.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "fuzz_boundary_values"
-path = "fuzz_targets/fuzz_boundary_values.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "fuzz_unicode_edge_cases"
-path = "fuzz_targets/fuzz_unicode_edge_cases.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "fuzz_protocol_corruption"
-path = "fuzz_targets/fuzz_protocol_corruption.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "fuzz_yaml_schema_attacks"
-path = "fuzz_targets/fuzz_yaml_schema_attacks.rs"
-test = false
-doc = false
+bench = false
