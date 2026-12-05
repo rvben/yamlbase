@@ -42,6 +42,14 @@ test-integration:
 test-no-features:
 	cargo test --lib --bins --no-default-features --verbose
 
+# Drop yamlbase's own build outputs and keep the dependencies. CI runs this
+# after restoring a cached target/: cargo decides freshness by mtime, and a
+# cache saved by a concurrent run after this checkout looks newer than the
+# sources, so its yamlbase binary would be tested as if current.
+.PHONY: clean-package
+clean-package:
+	cargo clean -p yamlbase
+
 .PHONY: install-psql-windows
 install-psql-windows:
 	pwsh -NoProfile -File scripts/install-psql-windows.ps1
