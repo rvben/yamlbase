@@ -110,28 +110,27 @@ impl YamlColumn {
     }
 
     pub fn get_base_type(&self) -> crate::Result<SqlType> {
-        let type_upper = self.type_def.to_uppercase();
-        let base_type = type_upper.split_whitespace().next().unwrap_or("");
+        let (name, params) = split_type_name(&self.type_def)?;
+        let name = name.as_str();
 
-        Ok(match base_type {
+        let sql_type = match name {
             "INTEGER" | "INT" | "BIGINT" | "SMALLINT" => SqlType::Integer,
             s if s.starts_with("CHAR") && !s.starts_with("CHARACTER") => {
-                let size = extract_size(s).unwrap_or(1);
-                SqlType::Char(size)
+                SqlType::Char(parse_size(name, params.as_deref())?.unwrap_or(1))
             }
             s if s.starts_with("VARCHAR") => {
-                let size = extract_size(s).unwrap_or(255);
-                SqlType::Varchar(size)
+                SqlType::Varchar(parse_size(name, params.as_deref())?.unwrap_or(255))
+            }
+            s if s.starts_with("DECIMAL") || s.starts_with("NUMERIC") => {
+                let (precision, scale) =
+                    parse_decimal_params(name, params.as_deref())?.unwrap_or((10, 2));
+                SqlType::Decimal(precision, scale)
             }
             "TEXT" | "CLOB" => SqlType::Text,
             "TIMESTAMP" | "DATETIME" => SqlType::Timestamp,
             "DATE" => SqlType::Date,
             "TIME" => SqlType::Time,
             "BOOLEAN" | "BOOL" => SqlType::Boolean,
-            s if s.starts_with("DECIMAL") || s.starts_with("NUMERIC") => {
-                let (precision, scale) = extract_decimal_params(s).unwrap_or((10, 2));
-                SqlType::Decimal(precision, scale)
-            }
             "FLOAT" | "REAL" => SqlType::Float,
             "DOUBLE" => SqlType::Double,
             "UUID" => SqlType::Uuid,
@@ -139,11 +138,80 @@ impl YamlColumn {
             _ => {
                 return Err(crate::YamlBaseError::TypeConversion(format!(
                     "Unknown SQL type: {}",
-                    base_type
+                    name
                 )));
             }
-        })
+        };
+
+        if params.is_some()
+            && !matches!(
+                sql_type,
+                SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Decimal(..)
+            )
+        {
+            return Err(invalid_type(name, "takes no parameters"));
+        }
+        Ok(sql_type)
     }
+}
+
+/// Splits a column type definition into its upper-cased name and the text
+/// inside the parentheses that follow the name, if any. The rest of the
+/// definition (constraints, references) is ignored here.
+fn split_type_name(type_def: &str) -> crate::Result<(String, Option<String>)> {
+    let upper = type_def.trim().to_uppercase();
+    let name_end = upper
+        .find(|c: char| c == '(' || c == ')' || c.is_whitespace())
+        .unwrap_or(upper.len());
+    let name = upper[..name_end].to_string();
+    let rest = upper[name_end..].trim_start();
+
+    if rest.starts_with(')') {
+        return Err(invalid_type(&name, "has an unmatched ')'"));
+    }
+    let Some(inner) = rest.strip_prefix('(') else {
+        return Ok((name, None));
+    };
+    let Some(close) = inner.find(')') else {
+        return Err(invalid_type(&name, "has an unclosed '('"));
+    };
+    Ok((name, Some(inner[..close].to_string())))
+}
+
+fn parse_size(name: &str, params: Option<&str>) -> crate::Result<Option<usize>> {
+    params
+        .map(|p| {
+            p.trim()
+                .parse()
+                .map_err(|_| invalid_type(name, &format!("has an invalid size '{}'", p)))
+        })
+        .transpose()
+}
+
+fn parse_decimal_params(name: &str, params: Option<&str>) -> crate::Result<Option<(u32, u32)>> {
+    let Some(params) = params else {
+        return Ok(None);
+    };
+    let invalid = || {
+        invalid_type(
+            name,
+            &format!("has invalid precision and scale '{}'", params),
+        )
+    };
+    let parts = params
+        .split(',')
+        .map(|part| part.trim().parse::<u32>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| invalid())?;
+    match parts[..] {
+        [precision] => Ok(Some((precision, 0))),
+        [precision, scale] => Ok(Some((precision, scale))),
+        _ => Err(invalid()),
+    }
+}
+
+fn invalid_type(name: &str, problem: &str) -> crate::YamlBaseError {
+    crate::YamlBaseError::TypeConversion(format!("Column type {} {}", name, problem))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -162,43 +230,4 @@ pub enum SqlType {
     Double,
     Uuid,
     Json,
-}
-
-#[cfg(test)]
-pub(super) fn extract_size(type_str: &str) -> Option<usize> {
-    if let Some(start) = type_str.find('(')
-        && let Some(end) = type_str.find(')')
-    {
-        return type_str[start + 1..end].parse().ok();
-    }
-    None
-}
-
-#[cfg(not(test))]
-fn extract_size(type_str: &str) -> Option<usize> {
-    if let Some(start) = type_str.find('(')
-        && let Some(end) = type_str.find(')')
-    {
-        return type_str[start + 1..end].parse().ok();
-    }
-    None
-}
-
-fn extract_decimal_params(type_str: &str) -> Option<(u32, u32)> {
-    if let Some(start) = type_str.find('(')
-        && let Some(end) = type_str.find(')')
-    {
-        let params = &type_str[start + 1..end];
-        let parts: Vec<&str> = params.split(',').collect();
-        if parts.len() == 2 {
-            if let (Ok(p), Ok(s)) = (parts[0].trim().parse(), parts[1].trim().parse()) {
-                return Some((p, s));
-            }
-        } else if parts.len() == 1
-            && let Ok(p) = parts[0].trim().parse()
-        {
-            return Some((p, 0));
-        }
-    }
-    None
 }

@@ -154,3 +154,58 @@ fn test_auth_override_behavior() {
     assert_eq!(auth.username, "yaml_user");
     assert_eq!(auth.password, "yaml_pass");
 }
+
+fn base_type(type_def: &str) -> crate::Result<crate::yaml::schema::SqlType> {
+    crate::yaml::YamlColumn::parse("c".to_string(), type_def)?.get_base_type()
+}
+
+#[test]
+fn test_type_parameters_are_read_from_the_whole_definition() {
+    use crate::yaml::schema::SqlType;
+
+    let cases = [
+        ("DECIMAL(12,4)", SqlType::Decimal(12, 4)),
+        ("DECIMAL(12, 4)", SqlType::Decimal(12, 4)),
+        ("numeric ( 8 , 3 ) NOT NULL", SqlType::Decimal(8, 3)),
+        ("DECIMAL(7)", SqlType::Decimal(7, 0)),
+        ("DECIMAL", SqlType::Decimal(10, 2)),
+        ("VARCHAR(50) NOT NULL UNIQUE", SqlType::Varchar(50)),
+        ("VARCHAR (20)", SqlType::Varchar(20)),
+        ("VARCHAR", SqlType::Varchar(255)),
+        ("CHAR(3)", SqlType::Char(3)),
+        ("CHAR", SqlType::Char(1)),
+        ("INTEGER REFERENCES users(id)", SqlType::Integer),
+    ];
+    for (type_def, expected) in cases {
+        assert_eq!(base_type(type_def).unwrap(), expected, "{type_def}");
+    }
+}
+
+#[test]
+fn test_malformed_type_parameters_are_errors() {
+    for type_def in [
+        "VARCHAR)(",
+        "VARCHAR1)0(0 NOT NULL",
+        "VARCHAR(10",
+        "VARCHAR()",
+        "VARCHAR(abc)",
+        "VARCHAR(-1)",
+        "CHAR(1,2)",
+        "DECIMAL(1,2,3)",
+        "DECIMAL(a, b)",
+        "DECIMAL(10,)",
+        "INTEGER(11)",
+        "TEXT (5)",
+    ] {
+        assert!(
+            base_type(type_def).is_err(),
+            "{type_def} should be rejected"
+        );
+    }
+}
+
+#[test]
+fn test_malformed_type_in_database_file_is_an_error() {
+    let yaml = "database:\n  name: d\ntables:\n  t:\n    columns:\n      email: \"VARCHAR1)0(0\"\n";
+    assert!(crate::yaml::parse_yaml_database_str(yaml).is_err());
+}
