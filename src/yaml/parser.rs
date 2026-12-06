@@ -4,6 +4,7 @@ use tracing::{debug, info};
 
 use crate::database::{Column, Database, Table, Value as DbValue};
 use crate::yaml::schema::{AuthConfig, SqlType, YamlColumn, YamlDatabase};
+use crate::yaml::value::{YamlNumber, YamlValue};
 
 pub async fn parse_yaml_database(path: &Path) -> crate::Result<(Database, Option<AuthConfig>)> {
     info!("Parsing YAML database from: {}", path.display());
@@ -12,10 +13,87 @@ pub async fn parse_yaml_database(path: &Path) -> crate::Result<(Database, Option
     parse_yaml_database_str(&content)
 }
 
+/// How database files are read: YAML 1.2 core scalars, so `yes`, `on`, `0777`
+/// and `1_000` are strings and only `true`/`false` spellings are booleans.
+/// The size caps are lifted because the file is the developer's own test
+/// data, which can hold far more rows than a configuration file. Nesting
+/// stays capped at the reader's 64 levels, which keeps a debug build inside a
+/// 2 MiB thread stack, and the events recorded for alias expansion stay
+/// capped, so a hostile file cannot exhaust the stack or expand
+/// exponentially. Duplicate keys and unknown `!tags` are errors rather than
+/// silently dropped.
+fn yaml_options() -> serde_saphyr::Options {
+    let mut budget = serde_saphyr::Budget::default();
+    budget.max_reader_input_bytes = None;
+    budget.max_events = usize::MAX;
+    budget.max_nodes = usize::MAX;
+    budget.max_total_scalar_bytes = usize::MAX;
+    // Test data reuses one anchor across many rows; the cap on recorded alias
+    // events still stops exponential expansion.
+    budget.enforce_alias_anchor_ratio = false;
+
+    let mut options = serde_saphyr::Options::default();
+    options.budget = Some(budget);
+    options.strict_booleans = true;
+    options.reject_unsupported_tags = true;
+    options.leading_zero_numbers_as_strings = true;
+    options.underscored_numbers_as_strings = true;
+    options.non_finite_float_policy = serde_saphyr::NonFiniteFloatPolicy::PassThrough;
+    options
+}
+
+/// Refuses a plain integer outside the 64-bit range. The YAML reader turns one
+/// into the nearest float, so `18446744073709551617` would load into a DECIMAL
+/// column as `18446744073709552000`: a different number than the file holds.
+fn reject_wide_integers(content: &str) -> crate::Result<()> {
+    use serde_saphyr::granit_parser::{Event, Parser, ScalarStyle};
+
+    for event in Parser::new_from_str(content) {
+        let (event, span) =
+            event.map_err(|e| crate::YamlBaseError::TypeConversion(e.to_string()))?;
+        let Event::Scalar(text, ScalarStyle::Plain, _, None) = event else {
+            continue;
+        };
+        if is_wide_integer(&text) {
+            return Err(crate::YamlBaseError::TypeConversion(format!(
+                "integer {text} at line {} column {} is outside the 64-bit range; quote it to keep it as text",
+                span.start.line(),
+                span.start.col() + 1,
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a plain scalar is a YAML 1.2 integer (decimal, `0o` octal or `0x`
+/// hexadecimal) too wide for 64 bits.
+fn is_wide_integer(text: &str) -> bool {
+    let wide = |digits: &str, radix: u32| {
+        !digits.is_empty()
+            && digits.chars().all(|c| c.is_digit(radix))
+            && u64::from_str_radix(digits, radix).is_err()
+    };
+    if let Some(hex) = text.strip_prefix("0x") {
+        return wide(hex, 16);
+    }
+    if let Some(octal) = text.strip_prefix("0o") {
+        return wide(octal, 8);
+    }
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    // A redundant leading zero keeps the scalar a string (`yaml_options`).
+    let is_string = digits.len() > 1 && digits.starts_with('0');
+    !is_string
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && text.parse::<i64>().is_err()
+        && text.parse::<u64>().is_err()
+}
+
 /// Builds a database from YAML text: the schema, every row and the auth
 /// settings, with the same validation as loading the file.
 pub fn parse_yaml_database_str(content: &str) -> crate::Result<(Database, Option<AuthConfig>)> {
-    let yaml_db: YamlDatabase = serde_yaml::from_str(content)?;
+    let yaml_db: YamlDatabase = serde_saphyr::from_str_with_options(content, yaml_options())?;
+    reject_wide_integers(content)?;
 
     let auth_config = yaml_db.database.auth.clone();
     let mut database = Database::new(yaml_db.database.name.clone());
@@ -91,8 +169,21 @@ pub fn parse_yaml_database_str(content: &str) -> crate::Result<(Database, Option
     Ok((database, auth_config))
 }
 
-fn parse_value(yaml_value: &serde_yaml::Value, sql_type: &SqlType) -> crate::Result<DbValue> {
-    use serde_yaml::Value;
+/// The first infinite or NaN number in a node. JSON cannot hold one, and
+/// serializing it to JSON would quietly write `null` instead.
+fn first_non_finite(value: &YamlValue) -> Option<YamlNumber> {
+    match value {
+        YamlValue::Number(n @ YamlNumber::Float(x)) if !x.is_finite() => Some(*n),
+        YamlValue::Sequence(items) => items.iter().find_map(first_non_finite),
+        YamlValue::Mapping(entries) => entries
+            .iter()
+            .find_map(|(k, v)| first_non_finite(k).or_else(|| first_non_finite(v))),
+        _ => None,
+    }
+}
+
+fn parse_value(yaml_value: &YamlValue, sql_type: &SqlType) -> crate::Result<DbValue> {
+    use YamlValue as Value;
 
     match (yaml_value, sql_type) {
         (Value::Null, _) => Ok(DbValue::Null),
@@ -111,7 +202,8 @@ fn parse_value(yaml_value: &serde_yaml::Value, sql_type: &SqlType) -> crate::Res
                             n
                         )));
                     }
-                    if f > i64::MAX as f64 || f < i64::MIN as f64 {
+                    // `i64::MAX as f64` rounds up to 2^63, one past the range.
+                    if f >= i64::MAX as f64 || f < i64::MIN as f64 {
                         return Err(crate::YamlBaseError::TypeConversion(format!(
                             "Numeric value {:?} is too large to fit in an integer (range: {} to {})",
                             n,
@@ -271,6 +363,11 @@ fn parse_value(yaml_value: &serde_yaml::Value, sql_type: &SqlType) -> crate::Res
         },
 
         (Value::Mapping(_) | Value::Sequence(_), SqlType::Json) => {
+            if let Some(n) = first_non_finite(yaml_value) {
+                return Err(crate::YamlBaseError::TypeConversion(format!(
+                    "JSON has no value for the number {n}; quote it to keep it as text"
+                )));
+            }
             let json_str = serde_json::to_string(yaml_value).map_err(|e| {
                 crate::YamlBaseError::TypeConversion(format!("Cannot convert to JSON: {}", e))
             })?;
@@ -294,11 +391,11 @@ fn parse_default_value(default: &str, sql_type: &SqlType) -> crate::Result<DbVal
         "CURRENT_TIMESTAMP" => Ok(DbValue::Timestamp(chrono::Local::now().naive_local())),
         _ => {
             // Try to parse as the specific type
-            let yaml_value: serde_yaml::Value = match sql_type {
-                SqlType::Boolean => serde_yaml::Value::Bool(default.parse().map_err(|_| {
+            let yaml_value: YamlValue = match sql_type {
+                SqlType::Boolean => YamlValue::Bool(default.parse().map_err(|_| {
                     crate::YamlBaseError::TypeConversion(format!("Invalid boolean: {}", default))
                 })?),
-                SqlType::Integer => serde_yaml::Value::Number(serde_yaml::Number::from(
+                SqlType::Integer => YamlValue::Number(YamlNumber::Integer(
                     default.parse::<i64>().map_err(|_| {
                         crate::YamlBaseError::TypeConversion(format!(
                             "Invalid integer: {}",
@@ -306,7 +403,7 @@ fn parse_default_value(default: &str, sql_type: &SqlType) -> crate::Result<DbVal
                         ))
                     })?,
                 )),
-                _ => serde_yaml::Value::String(default.to_string()),
+                _ => YamlValue::String(default.to_string()),
             };
             parse_value(&yaml_value, sql_type)
         }

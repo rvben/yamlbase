@@ -102,11 +102,11 @@ fn test_auth_config_serialization() {
         password: "pass".to_string(),
     };
 
-    let serialized = serde_yaml::to_string(&auth).unwrap();
+    let serialized = serde_saphyr::to_string(&auth).unwrap();
     assert!(serialized.contains("username: user"));
     assert!(serialized.contains("password: pass"));
 
-    let deserialized: AuthConfig = serde_yaml::from_str(&serialized).unwrap();
+    let deserialized: AuthConfig = serde_saphyr::from_str(&serialized).unwrap();
     assert_eq!(deserialized.username, "user");
     assert_eq!(deserialized.password, "pass");
 }
@@ -121,7 +121,7 @@ auth:
   password: "pass1"
 "#;
 
-    let db_info: DatabaseInfo = serde_yaml::from_str(yaml_with_auth).unwrap();
+    let db_info: DatabaseInfo = serde_saphyr::from_str(yaml_with_auth).unwrap();
     assert_eq!(db_info.name, "db1");
     assert!(db_info.auth.is_some());
     assert_eq!(db_info.auth.as_ref().unwrap().username, "user1");
@@ -131,7 +131,7 @@ auth:
 name: "db2"
 "#;
 
-    let db_info: DatabaseInfo = serde_yaml::from_str(yaml_without_auth).unwrap();
+    let db_info: DatabaseInfo = serde_saphyr::from_str(yaml_without_auth).unwrap();
     assert_eq!(db_info.name, "db2");
     assert!(db_info.auth.is_none());
 }
@@ -208,4 +208,229 @@ fn test_malformed_type_parameters_are_errors() {
 fn test_malformed_type_in_database_file_is_an_error() {
     let yaml = "database:\n  name: d\ntables:\n  t:\n    columns:\n      email: \"VARCHAR1)0(0\"\n";
     assert!(crate::yaml::parse_yaml_database_str(yaml).is_err());
+}
+
+/// Loads a one-row table whose `v` column has `column_type` and holds the
+/// YAML text `literal`, returning the stored cell.
+fn load_cell(column_type: &str, literal: &str) -> crate::Result<crate::database::Value> {
+    let yaml = format!(
+        "database:\n  name: d\ntables:\n  t:\n    columns:\n      id: \"INTEGER PRIMARY KEY\"\n      v: \"{column_type}\"\n    data:\n      - id: 1\n        v: {literal}\n"
+    );
+    let (database, _) = crate::yaml::parse_yaml_database_str(&yaml)?;
+    Ok(database.get_table("t").unwrap().rows[0][1].clone())
+}
+
+#[test]
+fn test_scalars_resolve_under_yaml_1_2() {
+    use crate::database::Value;
+    // YAML 1.1 booleans, leading-zero and underscored numbers stay text.
+    for literal in ["yes", "no", "on", "off", "y", "0755", "1_000", "0x_1F"] {
+        assert_eq!(
+            load_cell("TEXT", literal).unwrap(),
+            Value::Text(literal.to_string()),
+            "{literal}"
+        );
+    }
+    assert_eq!(load_cell("BOOLEAN", "true").unwrap(), Value::Boolean(true));
+    assert_eq!(load_cell("INTEGER", "0x1F").unwrap(), Value::Integer(31));
+    assert_eq!(load_cell("TEXT", "~").unwrap(), Value::Null);
+}
+
+#[test]
+fn test_decimal_keeps_the_written_scale() {
+    use crate::database::Value;
+    let Value::Decimal(d) = load_cell("DECIMAL(10,2)", "1.0").unwrap() else {
+        panic!("not a decimal");
+    };
+    assert_eq!(d.to_string(), "1.0");
+    let Value::Decimal(d) = load_cell("DECIMAL(25,0)", "18446744073709551615").unwrap() else {
+        panic!("not a decimal");
+    };
+    assert_eq!(d.to_string(), "18446744073709551615");
+}
+
+#[test]
+fn test_integers_beyond_64_bits_are_errors_not_rounded() {
+    use crate::database::Value;
+    for column_type in ["INTEGER", "DOUBLE", "DECIMAL(25,0)"] {
+        for literal in [
+            "18446744073709551616",
+            "-9223372036854775809",
+            "+99999999999999999999",
+        ] {
+            let err = load_cell(column_type, literal).unwrap_err().to_string();
+            assert!(
+                err.contains("outside the 64-bit range") && err.contains("line 10 column 12"),
+                "{column_type} {literal}: {err}"
+            );
+        }
+    }
+    // Quoted, the same digits load exactly into a DECIMAL column.
+    let Value::Decimal(d) = load_cell("DECIMAL(25,0)", "\"18446744073709551617\"").unwrap() else {
+        panic!("not a decimal");
+    };
+    assert_eq!(d.to_string(), "18446744073709551617");
+    assert_eq!(
+        load_cell("INTEGER", "-9223372036854775808").unwrap(),
+        Value::Integer(i64::MIN)
+    );
+    assert_eq!(
+        load_cell("INTEGER", "9223372036854775807").unwrap(),
+        Value::Integer(i64::MAX)
+    );
+}
+
+#[test]
+fn test_wide_hex_and_octal_integers_are_errors_not_text() {
+    for literal in ["0x10000000000000000", "0o2000000000000000000000"] {
+        let err = load_cell("JSON", &format!("[{literal}]"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("outside the 64-bit range"), "{literal}: {err}");
+    }
+    assert_eq!(
+        load_cell("INTEGER", "0xFFFFFFFFFFFFFFF").unwrap(),
+        crate::database::Value::Integer(0xFFF_FFFF_FFFF_FFFF)
+    );
+}
+
+#[test]
+fn test_decimal_from_a_float_keeps_the_even_tie_digit() {
+    // The float nearest 1000000000000000.2 is ...0.25, equally close to .2 and
+    // .3; the shortest spelling with the even last digit is the one stored.
+    let crate::database::Value::Decimal(d) =
+        load_cell("DECIMAL(20,1)", "1000000000000000.2").unwrap()
+    else {
+        panic!("not a decimal");
+    };
+    assert_eq!(d.to_string(), "1000000000000000.2");
+}
+
+#[test]
+fn test_non_finite_numbers_in_json_are_errors_not_null() {
+    for literal in ["[1e999]", "{a: .nan}", "[[-.inf]]"] {
+        let err = load_cell("JSON", literal).unwrap_err().to_string();
+        assert!(
+            err.contains("JSON has no value for the number"),
+            "{literal}: {err}"
+        );
+    }
+}
+
+#[test]
+fn test_float_at_two_to_the_63_does_not_saturate_into_an_integer() {
+    assert!(load_cell("INTEGER", "9223372036854775808.0").is_err());
+    assert!(load_cell("INTEGER", "9223372036854775808").is_err());
+    assert!(load_cell("INTEGER", "-9223372036854775808.0").is_ok());
+}
+
+#[test]
+fn test_duplicate_keys_are_errors() {
+    let column = "database:\n  name: d\ntables:\n  t:\n    columns:\n      id: \"INTEGER\"\n      id: \"TEXT\"\n";
+    assert!(crate::yaml::parse_yaml_database_str(column).is_err());
+    let cell = "database:\n  name: d\ntables:\n  t:\n    columns:\n      id: \"INTEGER\"\n    data:\n      - id: 1\n        id: 2\n";
+    let err = crate::yaml::parse_yaml_database_str(cell)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("duplicate mapping key"), "{err}");
+    // Keys spelled differently but resolving to the same value would collapse
+    // into one JSON key.
+    for literal in ["{True: a, true: b}", "{1: a, 0x1: b}", "{1.0: a, 1.00: b}"] {
+        let err = load_cell("JSON", literal).unwrap_err().to_string();
+        assert!(err.contains("duplicate mapping key"), "{literal}: {err}");
+    }
+    assert!(load_cell("JSON", "{1: a, 2: a, true: a, false: a, x: a}").is_ok());
+}
+
+#[test]
+fn test_unknown_tags_are_errors() {
+    assert!(load_cell("TEXT", "!custom foo").is_err());
+    assert_eq!(
+        load_cell("TEXT", "!!str 12").unwrap(),
+        crate::database::Value::Text("12".to_string())
+    );
+}
+
+#[test]
+fn test_keys_without_a_value_load_as_empty() {
+    let yaml = "database:\n  name: d\ntables:\n  t:\n    columns:\n    data:\n";
+    let (database, _) = crate::yaml::parse_yaml_database_str(yaml).unwrap();
+    let table = database.get_table("t").unwrap();
+    assert!(table.columns.is_empty() && table.rows.is_empty());
+    // Leaving out a required key is still an error.
+    assert!(crate::yaml::parse_yaml_database_str("database:\n  name: d\n").is_err());
+    assert!(
+        crate::yaml::parse_yaml_database_str("database:\n  name: d\ntables:\n  t:\n    data:\n")
+            .is_err()
+    );
+}
+
+#[test]
+fn test_a_bare_dash_row_loads_with_defaults_and_nulls() {
+    let yaml = "database:\n  name: d\ntables:\n  t:\n    columns:\n      v: \"TEXT\"\n      n: \"INTEGER NOT NULL DEFAULT 7\"\n    data:\n      -\n";
+    let (database, _) = crate::yaml::parse_yaml_database_str(yaml).unwrap();
+    use crate::database::Value;
+    assert_eq!(
+        database.get_table("t").unwrap().rows,
+        vec![vec![Value::Null, Value::Integer(7)]]
+    );
+}
+
+#[test]
+fn test_one_anchor_can_be_reused_across_many_rows() {
+    let rows: String = (0..150)
+        .map(|i| format!("      - {{id: {i}, v: *greeting}}\n"))
+        .collect();
+    let yaml = format!(
+        "database:\n  name: d\ntables:\n  t:\n    columns:\n      id: \"INTEGER\"\n      v: \"TEXT\"\n    data:\n      - {{id: -1, v: &greeting hello}}\n{rows}"
+    );
+    let (database, _) = crate::yaml::parse_yaml_database_str(&yaml).unwrap();
+    assert_eq!(database.get_table("t").unwrap().rows.len(), 151);
+}
+
+#[test]
+fn test_a_merge_key_copies_the_aliased_row() {
+    let yaml = "database:\n  name: d\ntables:\n  t:\n    columns:\n      id: \"INTEGER\"\n      role: \"TEXT\"\n    data:\n      - &admin {id: 1, role: admin}\n      - {<<: *admin, id: 2}\n";
+    let (database, _) = crate::yaml::parse_yaml_database_str(yaml).unwrap();
+    use crate::database::Value;
+    let admin = Value::Text("admin".to_string());
+    assert_eq!(
+        database.get_table("t").unwrap().rows,
+        vec![
+            vec![Value::Integer(1), admin.clone()],
+            vec![Value::Integer(2), admin]
+        ]
+    );
+}
+
+#[test]
+fn test_exponential_alias_expansion_is_refused() {
+    let mut cell = "{a0: &a0 [x, x, x, x, x, x, x, x, x, x]".to_string();
+    for i in 1..10 {
+        let refs = vec![format!("*a{}", i - 1); 10].join(", ");
+        cell.push_str(&format!(", a{i}: &a{i} [{refs}]"));
+    }
+    cell.push('}');
+    let err = load_cell("JSON", &cell).unwrap_err().to_string();
+    assert!(err.contains("budget breached"), "{err}");
+}
+
+#[test]
+fn test_nesting_is_capped_at_64_levels() {
+    let nested = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+    // The table, row and cell levels count toward the cap.
+    assert!(load_cell("JSON", &nested(50)).is_ok());
+    let err = load_cell("JSON", &nested(70)).unwrap_err().to_string();
+    assert!(err.contains("budget breached"), "{err}");
+}
+
+#[test]
+fn test_large_files_are_not_cut_off() {
+    // Over 250,000 nodes, past the reader's default node budget.
+    let items = vec!["1"; 260_000].join(",");
+    let crate::database::Value::Json(json) = load_cell("JSON", &format!("[{items}]")).unwrap()
+    else {
+        panic!("not JSON");
+    };
+    assert_eq!(json.as_array().unwrap().len(), 260_000);
 }

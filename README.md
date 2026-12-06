@@ -173,6 +173,25 @@ When auth is specified in the YAML file, it overrides command-line arguments. Th
 - `true` / `false` - Boolean values
 - String, number, or NULL values
 
+### Reading Values
+
+The file is read as YAML 1.2:
+
+- Only `true` and `false` are booleans; `yes`, `no`, `on` and `off` are text.
+- Numbers with a leading zero (`0755`) or underscores (`1_000`) are text.
+- Integers must fit in 64 bits. Quote a larger one (`"18446744073709551616"`)
+  to load it into a `DECIMAL` or text column exactly.
+- A key repeated in the same mapping, such as a column defined twice, is an
+  error. So are two keys that mean the same value, such as `True` and `true`
+  or `1` and `0x1`.
+- `!!str`, `!!int`, `!!float`, `!!bool`, `!!null` and `!!binary` tags work.
+  Other tags, such as `!custom`, `!!timestamp` and `!!set`, are errors.
+- Anchors and aliases work, and a merge key (`<<: *defaults`) copies the
+  entries of the aliased mapping.
+- A `JSON` cell cannot hold `.inf`, `-.inf` or `.nan`, since JSON has no such
+  numbers.
+- Nesting is limited to 64 levels.
+
 ## SQL Support
 
 ### Currently Supported

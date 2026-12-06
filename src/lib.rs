@@ -23,7 +23,7 @@ pub use server::Server;
 #[derive(thiserror::Error, Debug)]
 pub enum YamlBaseError {
     #[error("YAML parsing error: {0}")]
-    YamlParse(#[from] serde_yaml::Error),
+    YamlParse(#[from] serde_saphyr::Error),
 
     #[error("SQL parsing error: {0}")]
     SqlParse(#[from] sqlparser::parser::ParserError),

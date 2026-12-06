@@ -1,11 +1,31 @@
+use crate::yaml::value::YamlValue;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_yaml::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YamlDatabase {
     pub database: DatabaseInfo,
+    #[serde(deserialize_with = "null_as_empty")]
     pub tables: IndexMap<String, YamlTable>,
+}
+
+/// Reads a key written with no value (`columns:`) as an empty collection.
+fn null_as_empty<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Reads the rows of `data:`, where a row written as a bare `-` has no
+/// values, so each of its columns takes its default or NULL.
+fn rows<'de, D>(deserializer: D) -> Result<Vec<IndexMap<String, YamlValue>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let rows: Vec<Option<IndexMap<String, YamlValue>>> = null_as_empty(deserializer)?;
+    Ok(rows.into_iter().map(Option::unwrap_or_default).collect())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,9 +43,10 @@ pub struct AuthConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YamlTable {
+    #[serde(deserialize_with = "null_as_empty")]
     pub columns: IndexMap<String, String>,
-    #[serde(default)]
-    pub data: Vec<IndexMap<String, Value>>,
+    #[serde(default, deserialize_with = "rows")]
+    pub data: Vec<IndexMap<String, YamlValue>>,
 }
 
 #[derive(Debug, Clone)]
