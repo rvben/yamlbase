@@ -14,5 +14,4 @@ security_remediation = true
 [audit]
 ignore-advisories = [
   { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; it backs the date and time values and the postgres/mysql type mappings, so moving to jiff is a planned migration", expires = "2027-06-05" },
-  { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained; it comes in through serde_yaml, which loads the YAML database, and a move to a maintained YAML parser needs a parsing compatibility check", expires = "2027-06-05" },
 ]
