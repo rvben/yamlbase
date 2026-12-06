@@ -15,11 +15,15 @@ jobs:
     name: Test (${{ matrix.os }}, ${{ matrix.rust }})
     runs-on: ${{ matrix.runner || matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-15' && 45 || 90 }}
+    env:
+      # rust-toolchain.toml pins the toolchain; this lets beta and nightly override it.
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15]
-        rust: [stable, beta, nightly]
+        # upd: github-releases rust-lang/rust
+        rust: ["1.100.1", beta, nightly]
         include:
           - os: ubuntu-latest
             runner: [self-hosted, Linux, X64, yamlbase-x64-ci]
@@ -83,11 +87,11 @@ jobs:
 
       - name: Run CI checks
         run: make ci
-        if: matrix.rust == 'stable'
+        if: matrix.rust != 'beta' && matrix.rust != 'nightly'
 
       - name: Run tests only (beta/nightly)
         run: make test
-        if: matrix.rust != 'stable'
+        if: matrix.rust == 'beta' || matrix.rust == 'nightly'
 
       - name: Run tests (no default features)
         run: make test-no-features
@@ -104,7 +108,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: stable
+          toolchain: 1.100.1  # upd: github-releases rust-lang/rust
       - name: Install cargo-audit
         uses: taiki-e/install-action@1c009442a2e6d2f0b3839e122123f418ae963a1e # cargo-audit
         with:
@@ -152,7 +156,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: stable
+          toolchain: 1.100.1  # upd: github-releases rust-lang/rust
 
       - name: Run benchmarks
         run: make bench
@@ -167,6 +171,9 @@ jobs:
     name: Minimum Supported Rust Version
     runs-on: [self-hosted, Linux, X64, yamlbase-x64-ci]
     timeout-minutes: 90
+    env:
+      # Overrides rust-toolchain.toml so the check really runs on the MSRV.
+      RUSTUP_TOOLCHAIN: "1.88.0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
