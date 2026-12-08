@@ -54,6 +54,21 @@ clean-package:
 install-psql-windows:
 	pwsh -NoProfile -File scripts/install-psql-windows.ps1
 
+# Builds psql from the pinned PostgreSQL source release into PSQL_PREFIX.
+PSQL_PREFIX ?= $(HOME)/.cache/yamlbase-psql
+.PHONY: install-psql-macos
+install-psql-macos:
+	scripts/install-psql-macos.sh "$(PSQL_PREFIX)"
+
+# Installs the pinned cargo-zigbuild and Zig into a virtualenv at ZIGBUILD_VENV
+# (Linux aarch64 only; the wheel hashes are for that platform).
+ZIGBUILD_VENV ?= $(HOME)/.cache/yamlbase-zigbuild
+.PHONY: install-zigbuild
+install-zigbuild:
+	python3 -m venv "$(ZIGBUILD_VENV)"
+	"$(ZIGBUILD_VENV)/bin/pip" install --quiet --require-hashes --only-binary=:all: -r scripts/zigbuild-requirements.txt
+	"$(ZIGBUILD_VENV)/bin/cargo-zigbuild" --version
+
 # Run tests with coverage (excluding integration tests that spawn servers)
 coverage:
 	cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info \

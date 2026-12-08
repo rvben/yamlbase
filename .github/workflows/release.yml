@@ -49,7 +49,7 @@ jobs:
             target: x86_64-unknown-linux-musl
             artifact_name: yamlbase
             asset_name: yamlbase-linux-musl-amd64
-          - os: [self-hosted, Linux, ARM64]
+          - os: fleet-linux-arm64
             target: aarch64-unknown-linux-gnu
             artifact_name: yamlbase
             asset_name: yamlbase-linux-arm64
@@ -78,9 +78,15 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
+      - name: Install cargo-zigbuild (native arm64)
+        # The native arm64 runner builds with cargo-zigbuild for wide glibc
+        # compatibility instead of gcc-aarch64-linux-gnu.
+        if: matrix.target == 'aarch64-unknown-linux-gnu' && runner.arch == 'ARM64'
+        run: |
+          make install-zigbuild ZIGBUILD_VENV="$RUNNER_TEMP/zigbuild"
+          echo "$RUNNER_TEMP/zigbuild/bin" >> "$GITHUB_PATH"
+
       - name: Install cross-compilation tools
-        # Native arm64 runner does not need gcc-aarch64-linux-gnu; it uses
-        # cargo-zigbuild (pre-installed) for wide glibc compatibility.
         if: matrix.target == 'aarch64-unknown-linux-gnu' && runner.arch != 'ARM64'
         run: |
           sudo apt-get update
@@ -156,7 +162,7 @@ jobs:
         id: version
         run: |
           VERSION=${GITHUB_REF#refs/tags/v}
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0

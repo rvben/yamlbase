@@ -1,0 +1,6 @@
+# cargo-zigbuild and Zig for the native arm64 release build, pinned to the
+# Linux aarch64 wheels. Install with: make install-zigbuild
+cargo-zigbuild==0.24.1 \
+    --hash=sha256:07c5e3dcddf208500462ec927c556bb306cca2b533b0abe29446bffb63767b85
+ziglang==0.17.1 \
+    --hash=sha256:b7c5f02fccd40f89b999ee16a1f5ddced56e6182370f8affe494bcf8a28cf07e

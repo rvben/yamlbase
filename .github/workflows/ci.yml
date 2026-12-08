@@ -28,7 +28,7 @@ jobs:
           - os: ubuntu-latest
             runner: fleet-yamlbase-linux
           - os: macos-15
-            runner: [self-hosted, macOS, ARM64, yamlbase-macos-ci]
+            runner: fleet-macos-arm64
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -46,9 +46,18 @@ jobs:
           psql --version
           mysql --version
 
-      - name: Verify provisioned PostgreSQL client (macOS)
+      - name: Cache PostgreSQL client (macOS)
         if: matrix.os == 'macos-15'
-        run: psql --version
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/yamlbase-psql
+          key: psql-macos-arm64-${{ hashFiles('scripts/install-psql-macos.sh') }}
+
+      - name: Install PostgreSQL client (macOS)
+        if: matrix.os == 'macos-15'
+        run: |
+          make install-psql-macos
+          echo "$HOME/.cache/yamlbase-psql/bin" >> "$GITHUB_PATH"
 
       - name: Install PostgreSQL client (Windows)
         if: matrix.os == 'windows-latest'
