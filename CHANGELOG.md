@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/rvben/yamlbase/compare/v0.7.2...v0.8.0) - 2026-12-08
+
+### Breaking Changes
+
+- **yaml**: read database files with serde-saphyr ([062cb5c](https://github.com/rvben/yamlbase/commit/062cb5c8ea105bdbbc300cd16a33d733ba05a870))
+
+### Added
+
+- **yaml**: load a database from YAML text with parse_yaml_database_str ([3f294c4](https://github.com/rvben/yamlbase/commit/3f294c49626c947a11d5f7008a783e82e6aaf786))
+- **mysql**: execute prepared statements with bound parameters ([5d33484](https://github.com/rvben/yamlbase/commit/5d33484b3cc233fbf3fb876b1be6d07f4a0e943a))
+- **mysql**: add EXPLAIN, FOUND_ROWS(), ROW_COUNT() and SET TRANSACTION ([359469c](https://github.com/rvben/yamlbase/commit/359469c00c7975a5a3ecb16960cc976c8c184b68))
+- **mysql**: add INFORMATION_SCHEMA.TABLE_CONSTRAINTS and STATISTICS ([d77e931](https://github.com/rvben/yamlbase/commit/d77e9316d28048f8cf54fee3912a0a7a71f02b34))
+- **mysql**: add SHOW PROCESSLIST, SHOW WARNINGS, SHOW ERRORS and SHOW GRANTS ([435454b](https://github.com/rvben/yamlbase/commit/435454b537a066886129ed9c7aa881ca67805c72))
+- **mysql**: support USE and COM_INIT_DB with a per-connection database ([1dfe099](https://github.com/rvben/yamlbase/commit/1dfe099bbdbedfa7d37097f97683b0bba406303b))
+- **mysql**: add MySQL scalar and JSON functions ([b7d621e](https://github.com/rvben/yamlbase/commit/b7d621ea69ed8c750d0c209ccb8393f9d6042c05))
+- **mysql**: parse MySQL connections with the MySQL dialect ([79fdfd2](https://github.com/rvben/yamlbase/commit/79fdfd23b028ca86a0fc89fc0293bf9671d69a1f))
+
+### Fixed
+
+- **deps**: update serde_json to 1.0.157 for RUSTSEC-2026-0649, -0650 and -0659 ([27ae3c1](https://github.com/rvben/yamlbase/commit/27ae3c1f09fb6573db07c0fda4df7b97ea8c35f5))
+- **yaml**: parse column type parameters from the whole definition ([d9ba73f](https://github.com/rvben/yamlbase/commit/d9ba73f51c9658304ed77694c26b4b25cb9a8a6f))
+- **postgres**: describe catalog queries with the columns they return ([12caaf4](https://github.com/rvben/yamlbase/commit/12caaf457e8d44bac54edd8a5defba31c35c2e8a))
+- **sql**: apply OFFSET when paging query results ([b4ccab0](https://github.com/rvben/yamlbase/commit/b4ccab08cec50ef3caba8e34e175f8c1adf7beff))
+- **mysql**: answer INFORMATION_SCHEMA queries through the SQL executor ([1f3f570](https://github.com/rvben/yamlbase/commit/1f3f570a7e0427602ef43e0a532057ab4638ad94))
+- **mysql**: honor --allow-anonymous ([9ebcb95](https://github.com/rvben/yamlbase/commit/9ebcb95e1c780763e439a4ed5d219d84901d491d))
+- **mysql**: answer multi-statement queries as chained result sets ([3359336](https://github.com/rvben/yamlbase/commit/3359336cd982b05fb350ba471268878e60fe9cb3))
+- **mysql**: report MySQL error codes and SQLSTATEs ([d4c89e4](https://github.com/rvben/yamlbase/commit/d4c89e47d7cecf2d1e49a9da9d7f35e77fca89da))
+- **test**: bind integration servers to OS-assigned ports ([26a2937](https://github.com/rvben/yamlbase/commit/26a293701d36dd630eeec54ad2214d46478b8ecd))
+- **ci**: send PostgreSQL test queries as UTF-8 bytes ([6b9788f](https://github.com/rvben/yamlbase/commit/6b9788f02f227d5888661f66b1cfcfcba19c9791))
+- **ci**: repair YAMLbase audit and cross-platform checks ([6a41b1d](https://github.com/rvben/yamlbase/commit/6a41b1d1fd96e54c117261e999fc855ccb9c694b))
+- **deps**: remove vulnerable binlog dependencies and update crypto runtime crates ([bf4bcd1](https://github.com/rvben/yamlbase/commit/bf4bcd16f4eff863566cee0502b8afd6077e5e55))
+- **sql**: repair date functions, joins and MySQL protocol compatibility ([70eab19](https://github.com/rvben/yamlbase/commit/70eab1963d592630498a6810ac261f2a8ee0d506))
+- **ci**: repair checks and run SQL benchmarks locally ([4cf4f04](https://github.com/rvben/yamlbase/commit/4cf4f048bd580387b49a17e0efc39d1f21eebba5))
+- **make**: declare check target phony ([4554cd4](https://github.com/rvben/yamlbase/commit/4554cd4d0aca3998e92e3d97aa1dea42c8a46820))
+
 ## [0.7.2] - 2025-08-19
 
 ### Added
@@ -123,7 +158,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Protocol translation layer leverages existing PostgreSQL SQL engine
 - Authentication using TD2 mechanism (cleartext password)
 
-## [0.4.14] - 2025-08-06
+## [0.4.14](https://github.com/rvben/yamlbase/releases/tag/v0.4.14) - 2025-08-06
 
 ### Added
 - **Complete SQL Test Suite**:
@@ -171,13 +206,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generic naming conventions for broad adoption
 - SQL feature coverage for business applications
 
-## [0.4.13] - 2025-08-06
+## [0.4.13](https://github.com/rvben/yamlbase/releases/tag/v0.4.13) - 2025-08-06
 
 ### Fixed
 - Updated production readiness tests from 0.4.13 version to use generic table names
 - Fixed proprietary table references in test suite
 
-## [0.4.12] - 2025-08-05
+## [0.4.12](https://github.com/rvben/yamlbase/releases/tag/v0.4.12) - 2025-08-05
 
 ### Added
 - **DISTINCT ON Support** (PostgreSQL-specific feature):
@@ -195,7 +230,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added cross-type numeric comparisons (Decimal vs Integer) in compare_values
   - Restored compatibility with enterprise SQL patterns from 0.4.10
 
-## [0.4.11] - 2025-08-05
+## [0.4.11](https://github.com/rvben/yamlbase/releases/tag/v0.4.11) - 2025-08-05
 
 ### Added
 - **NOT IN Expressions in CTE Context**:
@@ -221,7 +256,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Improved CTE column name handling to strip table prefixes when storing results
 - Enhanced SQL compatibility for enterprise query patterns
 
-## [0.4.10] - 2025-08-05
+## [0.4.10](https://github.com/rvben/yamlbase/releases/tag/v0.4.10) - 2025-08-05
 
 ### Added
 - **BETWEEN Expressions with CTE Cross-References**:
@@ -239,7 +274,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Enhanced CTE expression evaluation to support SQL operators needed for enterprise queries
 - Supports complex analytical query patterns used in business applications
 
-## [0.4.9] - 2025-08-05
+## [0.4.9](https://github.com/rvben/yamlbase/releases/tag/v0.4.9) - 2025-08-05
 
 ### Added
 - **Subqueries in FROM Clause (Derived Tables)**:
@@ -261,7 +296,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Enhanced SQL compatibility to support more complex query patterns
 - Improved query executor to handle mixed real and virtual tables seamlessly
 
-## [0.4.8] - 2025-08-04
+## [0.4.8](https://github.com/rvben/yamlbase/releases/tag/v0.4.8) - 2025-08-04
 
 ### Added
 - **CTE Cross-References Support**:
@@ -284,7 +319,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Improved SQL compatibility for complex enterprise queries using CTEs
 - Enhanced CTE execution engine to handle more sophisticated query patterns
 
-## [0.4.7] - 2025-08-04
+## [0.4.7](https://github.com/rvben/yamlbase/releases/tag/v0.4.7) - 2025-08-04
 
 ### Added
 - **Complex JOIN Conditions Support**:
@@ -299,7 +334,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - "Binary operator not supported in constant expressions" error for complex JOIN conditions
 - Table alias resolution in self-joins now correctly distinguishes between different instances of the same table
 
-## [0.4.6] - 2025-08-04
+## [0.4.6](https://github.com/rvben/yamlbase/releases/tag/v0.4.6) - 2025-08-04
 
 ### Changed
 - **CI/CD Improvements**:
@@ -311,7 +346,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Improved release pipeline efficiency
 - Reduced Docker image build time
 
-## [0.4.5] - 2025-08-04
+## [0.4.5](https://github.com/rvben/yamlbase/releases/tag/v0.4.5) - 2025-08-04
 
 ### Added
 - **Date Arithmetic Support**:
@@ -331,7 +366,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Subquery execution time improved from 479ms to 8ms (58x faster)
   - Implemented async expression evaluation to eliminate thread spawning overhead
 
-## [0.4.4] - 2025-08-04
+## [0.4.4](https://github.com/rvben/yamlbase/releases/tag/v0.4.4) - 2025-08-04
 
 ### Added
 - **Window Functions Support**:
@@ -357,7 +392,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Enhanced MySQL protocol to properly handle transaction commands
 - Improved SQL compatibility for ORM frameworks
 
-## [0.3.0] - 2025-07-22
+## [0.3.0](https://github.com/rvben/yamlbase/releases/tag/v0.3.0) - 2025-07-22
 
 ### Added
 - **Advanced SQL Features**:
@@ -381,7 +416,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expanded SQL compatibility for complex queries
 - Improved type handling for aggregate functions in PostgreSQL protocol
 
-## [0.2.0] - 2025-07-15
+## [0.2.0](https://github.com/rvben/yamlbase/releases/tag/v0.2.0) - 2025-07-15
 
 ### Added
 - **Enhanced SQL Support** for enterprise applications:
@@ -406,7 +441,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Improved SQL query execution performance with optimized expression evaluation
 - Better error messages for unsupported SQL features
 
-## [0.1.0] - 2025-06-17
+## [0.1.0](https://github.com/rvben/yamlbase/releases/tag/v0.1.0) - 2025-06-17
 
 ### Added
 - **PostgreSQL Extended Query Protocol** support for prepared statements and parameterized queries
@@ -452,7 +487,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Integration test scripts for real client testing
 - Debug tools for protocol message inspection
 
-## [0.0.6] - 2025-06-15
+## [0.0.6](https://github.com/rvben/yamlbase/releases/tag/v0.0.6) - 2025-06-15
 
 ### Added
 - Enhanced SQL support for standard SQL functionality:
@@ -485,7 +520,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Improved test infrastructure with better MySQL protocol handling
 - Enhanced debugging with more detailed protocol logging
 
-## [0.0.5] - 2025-06-13
+## [0.0.5](https://github.com/rvben/yamlbase/releases/tag/v0.0.5) - 2025-06-13
 
 ### Fixed
 - Fixed MySQL protocol to support `SET NAMES` command sent by mysql-connector-python and other MySQL clients during connection initialization
@@ -503,7 +538,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MySQL protocol compatibility with standard MySQL client libraries
 - Error handling for unsupported MySQL protocol commands
 
-## [0.0.4] - 2025-06-12
+## [0.0.4](https://github.com/rvben/yamlbase/releases/tag/v0.0.4) - 2025-06-12
 
 ### Added
 - Comprehensive test coverage for authentication features
@@ -525,7 +560,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added test utilities for easier testing of new features
 - Improved error messages for authentication failures
 
-## [0.0.3] - 2025-06-12
+## [0.0.3](https://github.com/rvben/yamlbase/releases/tag/v0.0.3) - 2025-06-12
 
 ### Added
 - YAML-based authentication configuration allowing per-database credentials
@@ -539,7 +574,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Authentication changes require server restart (not hot-reloadable for security)
 
-## [0.0.2] - 2025-06-12
+## [0.0.2](https://github.com/rvben/yamlbase/releases/tag/v0.0.2) - 2025-06-12
 
 ### Fixed
 - Fixed panic when connections were made to the server due to `blocking_read()` in async context
@@ -549,7 +584,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docker build targets in Makefile for easier local builds and releases
 - Support for building and pushing Docker images to GitHub Container Registry
 
-## [0.0.1] - 2025-06-11
+## [0.0.1](https://github.com/rvben/yamlbase/releases/tag/v0.0.1) - 2025-06-11
 
 ### Added
 - Initial release of yamlbase
@@ -579,24 +614,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Basic SQL feature set
 - No indexes beyond primary keys
 - SQL Server protocol not yet implemented
-
-[0.4.14]: https://github.com/rvben/yamlbase/releases/tag/v0.4.14
-[0.4.13]: https://github.com/rvben/yamlbase/releases/tag/v0.4.13
-[0.4.12]: https://github.com/rvben/yamlbase/releases/tag/v0.4.12
-[0.4.11]: https://github.com/rvben/yamlbase/releases/tag/v0.4.11
-[0.4.10]: https://github.com/rvben/yamlbase/releases/tag/v0.4.10
-[0.4.9]: https://github.com/rvben/yamlbase/releases/tag/v0.4.9
-[0.4.8]: https://github.com/rvben/yamlbase/releases/tag/v0.4.8
-[0.4.7]: https://github.com/rvben/yamlbase/releases/tag/v0.4.7
-[0.4.6]: https://github.com/rvben/yamlbase/releases/tag/v0.4.6
-[0.4.5]: https://github.com/rvben/yamlbase/releases/tag/v0.4.5
-[0.4.4]: https://github.com/rvben/yamlbase/releases/tag/v0.4.4
-[0.3.0]: https://github.com/rvben/yamlbase/releases/tag/v0.3.0
-[0.2.0]: https://github.com/rvben/yamlbase/releases/tag/v0.2.0
-[0.1.0]: https://github.com/rvben/yamlbase/releases/tag/v0.1.0
-[0.0.6]: https://github.com/rvben/yamlbase/releases/tag/v0.0.6
-[0.0.5]: https://github.com/rvben/yamlbase/releases/tag/v0.0.5
-[0.0.4]: https://github.com/rvben/yamlbase/releases/tag/v0.0.4
-[0.0.3]: https://github.com/rvben/yamlbase/releases/tag/v0.0.3
-[0.0.2]: https://github.com/rvben/yamlbase/releases/tag/v0.0.2
-[0.0.1]: https://github.com/rvben/yamlbase/releases/tag/v0.0.1
