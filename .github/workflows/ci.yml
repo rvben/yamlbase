@@ -26,7 +26,7 @@ jobs:
         rust: ["1.100.1", beta, nightly]
         include:
           - os: ubuntu-latest
-            runner: [self-hosted, Linux, X64, yamlbase-x64-ci]
+            runner: fleet-yamlbase-linux
           - os: macos-15
             runner: [self-hosted, macOS, ARM64, yamlbase-macos-ci]
     steps:
@@ -99,7 +99,7 @@ jobs:
 
   security-audit:
     name: Security Audit
-    runs-on: [self-hosted, Linux, X64, yamlbase-x64-ci]
+    runs-on: fleet-yamlbase-linux
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -118,19 +118,16 @@ jobs:
 
   build-docker:
     name: Build Docker Image
-    runs-on: [self-hosted, Linux, X64, yamlbase-x64-ci]
+    runs-on: fleet-yamlbase-linux
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - name: Verify the provisioned rootless daemon
+      - name: Verify the guest's Docker daemon
         run: |
-          echo "DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock" >> "$GITHUB_ENV"
-          DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"
-          export DOCKER_HOST
-          docker info --format '{{json .SecurityOptions}}' | grep -q 'name=rootless'
+          docker info --format '{{.ServerVersion}}'
           docker buildx version
 
       - name: Build and smoke-test the Linux image
@@ -145,7 +142,7 @@ jobs:
 
   benchmark:
     name: Performance Benchmark
-    runs-on: [self-hosted, Linux, X64, yamlbase-x64-ci]
+    runs-on: fleet-yamlbase-linux
     timeout-minutes: 90
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
@@ -169,7 +166,7 @@ jobs:
 
   msrv:
     name: Minimum Supported Rust Version
-    runs-on: [self-hosted, Linux, X64, yamlbase-x64-ci]
+    runs-on: fleet-yamlbase-linux
     timeout-minutes: 90
     env:
       # Overrides rust-toolchain.toml so the check really runs on the MSRV.
