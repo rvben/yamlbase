@@ -32,6 +32,9 @@ echo "$sha256  $tarball" | shasum -a 256 -c -
 
 tar -xjf "$tarball" -C "$work"
 cd "$work/postgresql-$version"
+# PostgreSQL generates headers such as nodes/nodetags.h only when its make runs
+# at the top level, so the state a calling make exports must not leak in.
+unset MAKELEVEL MAKEFLAGS MFLAGS
 # The client needs neither ICU nor readline; both would require Homebrew.
 ./configure --quiet --prefix="$prefix" --without-icu --without-readline
 jobs=$(sysctl -n hw.ncpu)
