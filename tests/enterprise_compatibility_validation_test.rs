@@ -474,66 +474,73 @@ async fn test_ordering_limits(executor: &QueryExecutor) {
     }
 }
 
-#[tokio::test]
-async fn test_enterprise_performance_benchmark() {
-    println!("⚡ Running Enterprise Performance Benchmark...");
-
+/// The three heavier query shapes: grouped aggregation, a sorted JOIN and a
+/// scalar subquery, each with its wall-clock time.
+async fn run_heavy_queries() -> Vec<(&'static str, Duration, yamlbase::sql::executor::QueryResult)>
+{
     let storage = create_enterprise_test_database().await;
     let executor = QueryExecutor::new(storage)
         .await
         .expect("Should create executor");
 
-    // Benchmark 1: Large aggregation performance
-    let start = std::time::Instant::now();
-    let stmt = parse_sql(
-        "SELECT department_id, COUNT(*), AVG(salary), SUM(salary), MIN(salary), MAX(salary) FROM employees GROUP BY department_id",
-    );
-    let result = executor
-        .execute(&stmt)
-        .await
-        .expect("Aggregation should succeed");
-    let duration = start.elapsed();
+    let queries = [
+        (
+            "aggregation",
+            "SELECT department_id, COUNT(*), AVG(salary), SUM(salary), MIN(salary), MAX(salary) FROM employees GROUP BY department_id",
+        ),
+        (
+            "join",
+            "SELECT e.employee_id, e.first_name, e.salary, d.department_name, d.budget FROM employees e JOIN departments d ON e.department_id = d.department_id WHERE e.salary > 50000 ORDER BY e.salary DESC",
+        ),
+        (
+            "subquery",
+            "SELECT COUNT(*) as above_avg_count FROM employees WHERE salary > (SELECT AVG(salary) FROM employees)",
+        ),
+    ];
 
-    println!("  ✓ Large aggregation (500 rows): {duration:?}");
+    let mut runs = Vec::new();
+    for (name, sql) in queries {
+        let stmt = parse_sql(sql);
+        let start = std::time::Instant::now();
+        let result = executor
+            .execute(&stmt)
+            .await
+            .unwrap_or_else(|e| panic!("{name} query should succeed: {e}"));
+        runs.push((name, start.elapsed(), result));
+    }
+    runs
+}
+
+#[tokio::test]
+async fn test_enterprise_heavy_query_results() {
+    let runs = run_heavy_queries().await;
+
+    let (_, _, aggregation) = &runs[0];
     assert!(
-        duration.as_millis() < 500,
-        "Large aggregation should complete within 500ms"
+        !aggregation.rows.is_empty(),
+        "Aggregation should return results"
     );
-    assert!(!result.rows.is_empty(), "Aggregation should return results");
+    let (_, _, join) = &runs[1];
+    assert!(!join.rows.is_empty(), "JOIN should return results");
+    let (_, _, subquery) = &runs[2];
+    assert_eq!(subquery.rows.len(), 1, "Subquery should return one result");
+}
 
-    // Benchmark 2: Complex JOIN performance
-    let start = std::time::Instant::now();
-    let stmt = parse_sql(
-        "SELECT e.employee_id, e.first_name, e.salary, d.department_name, d.budget FROM employees e JOIN departments d ON e.department_id = d.department_id WHERE e.salary > 50000 ORDER BY e.salary DESC",
-    );
-    let result = executor.execute(&stmt).await.expect("JOIN should succeed");
-    let duration = start.elapsed();
-
-    println!("  ✓ Complex JOIN with ORDER BY: {duration:?}");
-    assert!(
-        duration.as_millis() < 1000,
-        "Complex JOIN should complete within 1 second"
-    );
-    assert!(!result.rows.is_empty(), "JOIN should return results");
-
-    // Benchmark 3: Multiple aggregation with subquery
-    let start = std::time::Instant::now();
-    let stmt = parse_sql(
-        "SELECT COUNT(*) as above_avg_count FROM employees WHERE salary > (SELECT AVG(salary) FROM employees)",
-    );
-    let result = executor
-        .execute(&stmt)
-        .await
-        .expect("Subquery should succeed");
-    let duration = start.elapsed();
-
-    println!("  ✓ Subquery with aggregation: {duration:?}");
-    assert!(
-        duration.as_millis() < 300,
-        "Subquery should complete within 300ms"
-    );
-    assert_eq!(result.rows.len(), 1, "Subquery should return one result");
-
-    println!("🚀 Enterprise Performance Benchmark PASSED!");
-    println!("   ✅ All queries meet enterprise performance requirements");
+/// Wall-clock budgets for the heavy queries. Timing depends on the host's
+/// load, so this runs only on demand:
+/// `cargo test --test enterprise_compatibility_validation_test -- --ignored`
+#[tokio::test]
+#[ignore = "timing budget; run on demand on an idle machine"]
+async fn test_enterprise_performance_budget() {
+    let budgets = [("aggregation", 500), ("join", 1000), ("subquery", 300)];
+    for ((name, elapsed, _), (budget_name, budget_ms)) in
+        run_heavy_queries().await.iter().zip(budgets)
+    {
+        assert_eq!(*name, budget_name);
+        println!("  {name}: {elapsed:?} (budget {budget_ms} ms)");
+        assert!(
+            elapsed.as_millis() < budget_ms,
+            "{name} took {elapsed:?}, over its {budget_ms} ms budget"
+        );
+    }
 }
