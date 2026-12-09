@@ -106,20 +106,25 @@ SELECT name, email FROM users ORDER BY created_at DESC LIMIT 5;
 ## Command Line Options
 
 ```
-yamlbase [OPTIONS]
+yamlbase [OPTIONS] --file <FILE>
 
 Options:
-  -f, --file <FILE>          Path to YAML database file
-  -p, --port <PORT>          Port to listen on (default: 5432 for postgres, 3306 for mysql)
-      --bind-address <ADDR>  Address to bind to [default: 0.0.0.0]
-      --protocol <PROTOCOL>  SQL protocol: postgres, mysql, sqlserver [default: postgres]
-  -u, --username <USER>      Authentication username [default: admin]
-  -P, --password <PASS>      Authentication password [default: password]
-      --hot-reload           Enable hot-reloading of YAML file changes
-  -v, --verbose              Enable verbose logging
-      --log-level <LEVEL>    Set log level: debug, info, warn, error [default: info]
-  -h, --help                 Print help
+  -f, --file <FILE>                  Path to YAML database file
+  -p, --port <PORT>                  Port to listen on (default: 5432 for postgres, 3306 for mysql)
+      --bind-address <BIND_ADDRESS>  Address to bind to [default: 0.0.0.0]
+      --protocol <PROTOCOL>          SQL protocol to use [default: postgres] [possible values: postgres, mysql, sqlserver]
+  -u, --username <USERNAME>          Authentication username [default: admin]
+  -P, --password <PASSWORD>          Authentication password [default: password]
+      --hot-reload                   Enable hot-reloading of YAML file changes
+  -v, --verbose                      Enable verbose logging
+      --log-level <LOG_LEVEL>        Set log level: debug, info, warn, error [default: info]
+      --database <DATABASE>          Database name
+      --allow-anonymous              Allow anonymous connections (no authentication required)
+  -h, --help                         Print help
+  -V, --version                      Print version
 ```
+
+`--protocol sqlserver` is accepted but not implemented: the server starts and refuses every connection.
 
 ## YAML Database Format
 
@@ -203,8 +208,10 @@ The file is read as YAML 1.2:
 - `LIMIT` for result pagination
 - Wildcard selection (`SELECT *`)
 - Basic table joins (comma-separated tables in FROM)
-- `LEFT JOIN` with proper NULL handling
+- `INNER JOIN` and `LEFT JOIN` with proper NULL handling
 - `CROSS JOIN` for Cartesian products
+- Aggregate functions (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`) with `GROUP BY` and `HAVING`
+- Subqueries, including scalar subqueries and `IN (SELECT ...)`
 - Window functions:
   - `ROW_NUMBER()` - Sequential row numbering
   - `RANK()` - Ranking with ties
@@ -285,33 +292,11 @@ FROM employees
 ORDER BY department, salary DESC;
 ```
 
-## Protocol Support
+### Not Supported
 
-### Not Yet Supported
-
-- `INSERT`, `UPDATE`, `DELETE` operations (by design - read-only)
-- Aggregate functions (`COUNT`, `SUM`, `AVG`, etc.)
-- `GROUP BY` and `HAVING`
-- Subqueries
-- Advanced window functions (`DENSE_RANK`, `LAG`, `LEAD`, etc.)
-- Transactions (commands accepted but not enforced)
-
-## Development
-
-### Running Tests
-```bash
-cargo test
-```
-
-### Building
-```bash
-cargo build --release
-```
-
-### Running with Hot Reload
-```bash
-cargo run -- -f examples/sample_database.yaml --hot-reload -v
-```
+- `INSERT`, `UPDATE`, `DELETE` and other writes: yamlbase is read-only by design, and the YAML file is the only source of data
+- Window functions beyond `ROW_NUMBER()` and `RANK()` (`DENSE_RANK`, `LAG`, `LEAD`, etc.)
+- Transactions (commands are accepted but not enforced)
 
 ## Integration Examples
 
@@ -460,20 +445,13 @@ with engine.connect() as conn:
 - **Education** - Learn SQL without database installation
 - **Demo Applications** - Ship demos with embedded test data
 
-## Performance
-
-- Handles up to 10,000 records per table efficiently
-- Supports 10+ concurrent connections
-- Query response time typically under 100ms
-- Memory usage under 100MB for typical test datasets
-
 ## Limitations
 
-- Read-only operations (no INSERT/UPDATE/DELETE yet)
-- Basic SQL feature set
+- Read-only by design: data comes from the YAML file only
+- The whole database is held in memory, so it suits test-sized datasets
 - No transaction support
 - No indexes beyond primary keys
-- SQL Server protocol not yet implemented
+- SQL Server protocol not implemented
 
 ## Contributing
 
@@ -485,8 +463,14 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 # Run tests
 make test
 
-# Run with hot-reload
+# Build a release binary
+cargo build --release
+
+# Run the sample database
 make run
+
+# Run with hot-reload
+cargo run -- -f examples/sample_database.yaml --hot-reload -v
 
 # Run benchmarks
 make bench
