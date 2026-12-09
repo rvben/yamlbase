@@ -4,8 +4,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::NamedTempFile;
 use yamlbase::config::{Config, Protocol};
@@ -49,7 +49,51 @@ fn get_yamlbase_command() -> (String, Vec<String>) {
     (cargo_path, vec!["run".to_string(), "--".to_string()])
 }
 
-fn start_server(yaml_file: &str, protocol: &str, extra_args: &[&str]) -> (Child, u16) {
+/// Everything the server wrote to stdout and stderr, kept for failure reports.
+#[derive(Clone, Default)]
+struct ServerLog(Arc<Mutex<Vec<String>>>);
+
+impl ServerLog {
+    /// Append every line of `stream` until it closes, calling `on_line` on each.
+    fn collect(
+        &self,
+        stream: impl Read + Send + 'static,
+        mut on_line: impl FnMut(&str) + Send + 'static,
+    ) {
+        let lines = self.0.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                on_line(&line);
+                lines.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+            }
+        });
+    }
+
+    fn tail(&self, count: usize) -> String {
+        let lines = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        lines[lines.len().saturating_sub(count)..].join("\n")
+    }
+}
+
+/// The server's exit status, if it has exited, and the end of its output.
+fn diagnostics(process: &mut Child, log: &ServerLog) -> String {
+    const TAIL_LINES: usize = 40;
+    let status = match process.try_wait() {
+        Ok(Some(status)) => format!("server exited with {status}"),
+        Ok(None) => "server is still running".to_string(),
+        Err(e) => format!("server state unknown: {e}"),
+    };
+    format!(
+        "{status}; last {TAIL_LINES} lines of server output:\n{}",
+        log.tail(TAIL_LINES)
+    )
+}
+
+/// Start the server on 127.0.0.1 with port 0 and read the port it bound from
+/// its log. A port picked in advance can be taken by another process before
+/// the server binds it, and a wildcard bind lets another socket on
+/// 127.0.0.1 with the same port receive the test's connections.
+fn start_server(yaml_file: &str, protocol: &str, extra_args: &[&str]) -> (Child, u16, ServerLog) {
     let (cmd, args) = get_yamlbase_command();
     let mut process = Command::new(cmd)
         .args(args)
@@ -67,33 +111,38 @@ fn start_server(yaml_file: &str, protocol: &str, extra_args: &[&str]) -> (Child,
         .env("RUST_LOG", "info")
         .env("NO_COLOR", "1")
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("Failed to start server");
 
+    let log = ServerLog::default();
     let stdout = process
         .stdout
         .take()
         .expect("Test server stdout was not captured");
+    let stderr = process
+        .stderr
+        .take()
+        .expect("Test server stderr was not captured");
     let (ready, port) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Some(address) = line
-                .split_once("Server listening on ")
-                .and_then(|(_, suffix)| suffix.split_whitespace().next())
-                .and_then(|address| address.parse::<SocketAddr>().ok())
-            {
-                let _ = ready.send(address.port());
-            }
+    log.collect(stdout, move |line| {
+        if let Some(address) = line
+            .split_once("Server listening on ")
+            .and_then(|(_, suffix)| suffix.split_whitespace().next())
+            .and_then(|address| address.parse::<SocketAddr>().ok())
+        {
+            let _ = ready.send(address.port());
         }
     });
+    log.collect(stderr, |_| {});
 
     match port.recv_timeout(Duration::from_secs(10)) {
-        Ok(port) if port != 0 => (process, port),
+        Ok(port) if port != 0 => (process, port, log),
         result => {
+            let report = diagnostics(&mut process, &log);
             let _ = process.kill();
-            let status = process.wait();
-            panic!("Test server did not announce its bound port: {result:?}; process: {status:?}");
+            let _ = process.wait();
+            panic!("Test server did not announce its bound port: {result:?}\n{report}");
         }
     }
 }
@@ -103,6 +152,7 @@ pub struct TestServer {
     pub port: u16,
     pub config: Arc<Config>,
     process: Option<Child>,
+    log: ServerLog,
     _temp_file: Option<NamedTempFile>,
 }
 
@@ -113,7 +163,7 @@ impl TestServer {
     }
 
     pub fn start_mysql_with_args(yaml_file: &str, extra_args: &[&str]) -> Self {
-        let (process, port) = start_server(yaml_file, "mysql", extra_args);
+        let (process, port, log) = start_server(yaml_file, "mysql", extra_args);
 
         let config = Arc::new(Config {
             file: PathBuf::from(yaml_file),
@@ -137,6 +187,7 @@ impl TestServer {
             port,
             config,
             process: Some(process),
+            log,
             _temp_file: None,
         }
     }
@@ -181,7 +232,7 @@ impl TestServer {
     }
 
     pub fn start_postgres(yaml_file: &str) -> Self {
-        let (process, port) = start_server(yaml_file, "postgres", &[]);
+        let (process, port, log) = start_server(yaml_file, "postgres", &[]);
 
         let config = Arc::new(Config {
             file: PathBuf::from(yaml_file),
@@ -205,6 +256,7 @@ impl TestServer {
             port,
             config,
             process: Some(process),
+            log,
             _temp_file: None,
         }
     }
@@ -289,7 +341,7 @@ impl TestServer {
 
             let yaml_path = temp_file.path().to_str().unwrap().to_string();
 
-            let (process, port) = start_server(&yaml_path, "postgres", &[]);
+            let (process, port, log) = start_server(&yaml_path, "postgres", &[]);
 
             let config = Arc::new(Config {
                 file: PathBuf::from(yaml_path),
@@ -309,8 +361,34 @@ impl TestServer {
                 enable_keepalive: false,
             });
 
-            Self { port, config, process: Some(process), _temp_file: Some(temp_file) }
+            Self { port, config, process: Some(process), log, _temp_file: Some(temp_file) }
         }).await.expect("Failed to create test server")
+    }
+
+    /// Start a PostgreSQL-protocol server from inline YAML. The YAML is written
+    /// to a temporary file that lives as long as the returned server.
+    pub fn start_postgres_with_yaml(yaml_content: &str) -> Self {
+        let mut temp_file = NamedTempFile::new().expect("Failed to create temp file");
+        temp_file
+            .write_all(yaml_content.as_bytes())
+            .expect("Failed to write YAML content");
+        temp_file.flush().expect("Failed to flush YAML content");
+        let path = temp_file
+            .path()
+            .to_str()
+            .expect("Temp path is not UTF-8")
+            .to_string();
+        let mut server = Self::start_postgres(&path);
+        server._temp_file = Some(temp_file);
+        server
+    }
+
+    /// The server's exit status and the end of its output, for a failure message.
+    pub fn diagnostics(&mut self) -> String {
+        match self.process.as_mut() {
+            Some(process) => diagnostics(process, &self.log),
+            None => "server process already stopped".to_string(),
+        }
     }
 
     pub fn port(&self) -> u16 {

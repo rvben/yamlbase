@@ -1,131 +1,9 @@
 #![allow(clippy::uninlined_format_args)]
 
+mod common;
+
+use common::TestServer;
 use postgres::{Client, NoTls};
-use std::path::Path;
-use std::process::{Child, Command};
-use std::thread;
-use std::time::Duration;
-use tempfile::NamedTempFile;
-
-/// Get the path to the yamlbase binary, preferring pre-built binaries over cargo run
-fn get_yamlbase_command() -> (String, Vec<String>) {
-    // Check if YAMLBASE_TEST_BINARY env var is set (for CI)
-    if let Ok(binary_path) = std::env::var("YAMLBASE_TEST_BINARY") {
-        return (binary_path, vec![]);
-    }
-
-    // Use the binary Cargo built for this integration test.
-    if let Some(binary_path) = option_env!("CARGO_BIN_EXE_yamlbase") {
-        return (binary_path.to_string(), vec![]);
-    }
-
-    // Check for pre-built binaries
-    let release_binary = if cfg!(windows) {
-        "target/release/yamlbase.exe"
-    } else {
-        "target/release/yamlbase"
-    };
-    let debug_binary = if cfg!(windows) {
-        "target/debug/yamlbase.exe"
-    } else {
-        "target/debug/yamlbase"
-    };
-
-    if Path::new(release_binary).exists() {
-        return (release_binary.to_string(), vec![]);
-    }
-
-    if Path::new(debug_binary).exists() {
-        return (debug_binary.to_string(), vec![]);
-    }
-
-    // Fall back to cargo run
-    let cargo_path = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    (cargo_path, vec!["run".to_string(), "--".to_string()])
-}
-
-struct TestServer {
-    process: Child,
-    port: u16,
-}
-
-impl TestServer {
-    fn start_postgres(yaml_content: &str) -> Self {
-        // Create temporary YAML file
-        let mut temp_file = NamedTempFile::new().unwrap();
-        std::io::Write::write_all(&mut temp_file, yaml_content.as_bytes()).unwrap();
-        let yaml_path = temp_file.path().to_str().unwrap().to_string();
-
-        // Find an available port
-        let port = get_free_port();
-
-        // Start the server
-        let (cmd, mut args) = get_yamlbase_command();
-        args.extend(vec![
-            "-f".to_string(),
-            yaml_path,
-            "--protocol".to_string(),
-            "postgres".to_string(),
-            "-p".to_string(),
-            port.to_string(),
-            "--log-level".to_string(),
-            "debug".to_string(),
-        ]);
-
-        let process = Command::new(&cmd)
-            .args(&args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("Failed to start yamlbase server");
-
-        // Wait for server to start
-        wait_for_postgres_port(port);
-
-        // Keep the temp file alive
-        std::mem::forget(temp_file);
-
-        TestServer { process, port }
-    }
-}
-
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-    }
-}
-
-fn get_free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
-
-fn wait_for_postgres_port(port: u16) {
-    println!("Waiting for PostgreSQL server to start on port {}", port);
-    for i in 0..60 {
-        match Client::connect(
-            &format!(
-                "host=localhost port={} user=yamlbase password=password dbname=test_db",
-                port
-            ),
-            NoTls,
-        ) {
-            Ok(_) => {
-                println!("Successfully connected after {} attempts", i + 1);
-                return;
-            }
-            Err(e) => {
-                if i % 10 == 0 {
-                    println!("Connection attempt {}: {}", i + 1, e);
-                }
-                thread::sleep(Duration::from_millis(200));
-            }
-        }
-    }
-    panic!("PostgreSQL server failed to start on port {}", port);
-}
 
 #[test]
 fn test_postgres_extended_protocol_prepared_statements() {
@@ -158,11 +36,11 @@ tables:
         active: true
 "#;
 
-    let server = TestServer::start_postgres(yaml);
+    let server = TestServer::start_postgres_with_yaml(yaml);
 
     let mut client = Client::connect(
         &format!(
-            "host=localhost port={} user=yamlbase password=password dbname=test_db",
+            "host=127.0.0.1 port={} user=yamlbase password=password dbname=test_db",
             server.port
         ),
         NoTls,
@@ -227,11 +105,11 @@ tables:
         description: null
 "#;
 
-    let server = TestServer::start_postgres(yaml);
+    let server = TestServer::start_postgres_with_yaml(yaml);
 
     let mut client = Client::connect(
         &format!(
-            "host=localhost port={} user=yamlbase password=password dbname=test_db",
+            "host=127.0.0.1 port={} user=yamlbase password=password dbname=test_db",
             server.port
         ),
         NoTls,
@@ -294,11 +172,11 @@ tables:
         status: "pending"
 "#;
 
-    let server = TestServer::start_postgres(yaml);
+    let server = TestServer::start_postgres_with_yaml(yaml);
 
     let mut client = Client::connect(
         &format!(
-            "host=localhost port={} user=yamlbase password=password dbname=test_db",
+            "host=127.0.0.1 port={} user=yamlbase password=password dbname=test_db",
             server.port
         ),
         NoTls,
@@ -371,11 +249,11 @@ tables:
         ));
     }
 
-    let server = TestServer::start_postgres(yaml_with_data.as_str());
+    let server = TestServer::start_postgres_with_yaml(yaml_with_data.as_str());
 
     let mut client = Client::connect(
         &format!(
-            "host=localhost port={} user=yamlbase password=password dbname=test_db",
+            "host=127.0.0.1 port={} user=yamlbase password=password dbname=test_db",
             server.port
         ),
         NoTls,

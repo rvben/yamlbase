@@ -1,46 +1,10 @@
 #![allow(clippy::uninlined_format_args)]
 
+mod common;
+
 use bytes::{BufMut, BytesMut};
-use std::path::Path;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-
-/// Get the path to the yamlbase binary, preferring pre-built binaries over cargo run
-fn get_yamlbase_command() -> (String, Vec<String>) {
-    // Check if YAMLBASE_TEST_BINARY env var is set (for CI)
-    if let Ok(binary_path) = std::env::var("YAMLBASE_TEST_BINARY") {
-        return (binary_path, vec![]);
-    }
-
-    // Use the binary Cargo built for this integration test.
-    if let Some(binary_path) = option_env!("CARGO_BIN_EXE_yamlbase") {
-        return (binary_path.to_string(), vec![]);
-    }
-
-    // Check for pre-built binaries
-    let release_binary = if cfg!(windows) {
-        "target/release/yamlbase.exe"
-    } else {
-        "target/release/yamlbase"
-    };
-    let debug_binary = if cfg!(windows) {
-        "target/debug/yamlbase.exe"
-    } else {
-        "target/debug/yamlbase"
-    };
-
-    if Path::new(release_binary).exists() {
-        return (release_binary.to_string(), vec![]);
-    }
-
-    if Path::new(debug_binary).exists() {
-        return (debug_binary.to_string(), vec![]);
-    }
-
-    // Fall back to cargo run
-    let cargo_path = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    (cargo_path, vec!["run".to_string(), "--".to_string()])
-}
 
 #[tokio::test]
 async fn test_postgres_parse_message_directly() {
@@ -62,41 +26,8 @@ tables:
         name: "test"
 "#;
 
-    // Create temporary YAML file
-    let temp_file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(temp_file.path(), yaml).unwrap();
-
-    // Find a free port
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-
-    // Start the server
-    let temp_path = temp_file.path().to_str().unwrap().to_string();
-    let server = tokio::spawn(async move {
-        let (cmd, mut args) = get_yamlbase_command();
-        args.extend(vec![
-            "-f".to_string(),
-            temp_path,
-            "--protocol".to_string(),
-            "postgres".to_string(),
-            "-p".to_string(),
-            port.to_string(),
-            "--log-level".to_string(),
-            "debug".to_string(),
-        ]);
-
-        let _ = tokio::process::Command::new(&cmd)
-            .args(&args)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap()
-            .wait()
-            .await;
-    });
-
-    // Wait for server to start
-    tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+    let server = common::TestServer::start_postgres_with_yaml(yaml);
+    let port = server.port;
 
     // Connect to the server
     let mut stream = TcpStream::connect(format!("127.0.0.1:{}", port))
@@ -235,5 +166,5 @@ tables:
     }
 
     // Clean up
-    server.abort();
+    drop(server);
 }
