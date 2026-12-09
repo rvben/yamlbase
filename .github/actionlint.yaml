@@ -1,5 +1,0 @@
-self-hosted-runner:
-  labels:
-    - fleet-yamlbase-linux
-    - fleet-macos-arm64
-    - fleet-linux-arm64

@@ -13,7 +13,7 @@ env:
 jobs:
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.rust }})
-    runs-on: ${{ matrix.runner || matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-15' && 45 || 90 }}
     env:
       # rust-toolchain.toml pins the toolchain; this lets beta and nightly override it.
@@ -24,11 +24,6 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-15]
         # upd: github-releases rust-lang/rust
         rust: ["1.100.1", beta, nightly]
-        include:
-          - os: ubuntu-latest
-            runner: fleet-yamlbase-linux
-          - os: macos-15
-            runner: fleet-macos-arm64
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -108,7 +103,7 @@ jobs:
 
   security-audit:
     name: Security Audit
-    runs-on: fleet-yamlbase-linux
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -127,14 +122,14 @@ jobs:
 
   build-docker:
     name: Build Docker Image
-    runs-on: fleet-yamlbase-linux
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - name: Verify the guest's Docker daemon
+      - name: Verify the Docker daemon
         run: |
           docker info --format '{{.ServerVersion}}'
           docker buildx version
@@ -151,7 +146,7 @@ jobs:
 
   benchmark:
     name: Performance Benchmark
-    runs-on: fleet-yamlbase-linux
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
@@ -175,7 +170,7 @@ jobs:
 
   msrv:
     name: Minimum Supported Rust Version
-    runs-on: fleet-yamlbase-linux
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       # Overrides rust-toolchain.toml so the check really runs on the MSRV.
