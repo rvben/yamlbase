@@ -66,11 +66,10 @@ jobs:
         if: matrix.os == 'windows-latest'
         run: make install-psql-windows
 
-      - name: Install MySQL client (Windows)
+      # MySQL protocol tests use the Rust client. Only psql runs as a subprocess.
+      - name: Verify Windows can reuse psql without installing packages
         if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          choco install mysql --no-progress
+        run: make test-psql-windows
 
       - name: Cache cargo registry
         if: matrix.os == 'windows-latest'

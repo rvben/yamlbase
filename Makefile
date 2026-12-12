@@ -54,6 +54,10 @@ clean-package:
 install-psql-windows:
 	pwsh -NoProfile -File scripts/install-psql-windows.ps1
 
+.PHONY: test-psql-windows
+test-psql-windows:
+	pwsh -NoProfile -File scripts/test-psql-windows.ps1
+
 # Builds psql from the pinned PostgreSQL source release into PSQL_PREFIX.
 PSQL_PREFIX ?= $(HOME)/.cache/yamlbase-psql
 .PHONY: install-psql-macos
