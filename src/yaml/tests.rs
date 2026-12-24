@@ -210,6 +210,63 @@ fn test_malformed_type_in_database_file_is_an_error() {
     assert!(crate::yaml::parse_yaml_database_str(yaml).is_err());
 }
 
+fn reference(type_def: &str) -> crate::Result<Option<(String, String)>> {
+    let column = crate::yaml::schema::YamlColumn::parse("c".to_string(), type_def)?;
+    Ok(column.references.map(|r| (r.table, r.column)))
+}
+
+#[test]
+fn test_references_are_read_with_any_spacing() {
+    let users_id = Some(("USERS".to_string(), "ID".to_string()));
+    for type_def in [
+        "INTEGER REFERENCES users(id)",
+        "INTEGER REFERENCES users (id)",
+        "INTEGER references users ( id ) NOT NULL",
+        "INTEGER REFERENCES users(id) ON DELETE CASCADE",
+        "INTEGER REFERENCES users (id) CHECK (c > 0)",
+    ] {
+        assert_eq!(reference(type_def).unwrap(), users_id, "{type_def}");
+    }
+    for type_def in [
+        "INTEGER",
+        "INTEGER REFERENCES users",
+        "INTEGER REFERENCES users CHECK (c > 0)",
+    ] {
+        assert_eq!(reference(type_def).unwrap(), None, "{type_def}");
+    }
+
+    let parse = |type_def| crate::yaml::schema::YamlColumn::parse("c".to_string(), type_def);
+    let column = parse("INTEGER REFERENCES users (id) NOT NULL UNIQUE").unwrap();
+    assert!(!column.is_nullable && column.is_unique);
+    // The referenced column's name is not a constraint of this column.
+    let column = parse("INTEGER REFERENCES users ( unique )").unwrap();
+    assert!(!column.is_unique);
+}
+
+#[test]
+fn test_malformed_references_are_errors() {
+    for type_def in [
+        "INTEGER REFERENCES users)id(",
+        "INTEGER REFERENCES users)(id",
+        "INTEGER REFERENCES users )id(",
+        "INTEGER REFERENCES users(id",
+        "INTEGER REFERENCES users()",
+        "INTEGER REFERENCES users(id))",
+        "INTEGER REFERENCES users((id))",
+        "INTEGER REFERENCES users(id, name)",
+        "INTEGER REFERENCES (id)",
+    ] {
+        let error = reference(type_def).expect_err(type_def).to_string();
+        assert!(
+            error.contains("Column 'c'") && error.contains("REFERENCES"),
+            "{type_def}: {error}"
+        );
+    }
+
+    let yaml = "database:\n  name: d\ntables:\n  t:\n    columns:\n      u: \"INTEGER REFERENCES users)id(\"\n";
+    assert!(crate::yaml::parse_yaml_database_str(yaml).is_err());
+}
+
 /// Loads a one-row table whose `v` column has `column_type` and holds the
 /// YAML text `literal`, returning the stored cell.
 fn load_cell(column_type: &str, literal: &str) -> crate::Result<crate::database::Value> {

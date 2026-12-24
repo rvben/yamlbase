@@ -111,17 +111,11 @@ impl YamlColumn {
                     }
                 }
                 "REFERENCES" if i + 1 < parts.len() => {
-                    let ref_str = parts[i + 1];
-                    tracing::debug!("Found REFERENCES clause: {}", ref_str);
-                    if let Some(open_paren) = ref_str.find('(')
-                        && let Some(close_paren) = ref_str.find(')')
-                    {
-                        let table = ref_str[..open_paren].to_string();
-                        let col = ref_str[open_paren + 1..close_paren].to_string();
-                        tracing::debug!("Parsed reference: table={}, column={}", table, col);
-                        column.references = Some(ForeignKeyRef { table, column: col });
-                    }
-                    i += 2;
+                    let clause = parts[i + 1..].join(" ");
+                    let (reference, rest) = parse_reference(&column.name, &clause)?;
+                    tracing::debug!("Parsed reference: {:?}", reference);
+                    column.references = reference;
+                    i = parts.len() - rest.split_whitespace().count();
                 }
                 _ => i += 1,
             }
@@ -174,6 +168,50 @@ impl YamlColumn {
         }
         Ok(sql_type)
     }
+}
+
+/// Reads `table(column)`, with whitespace allowed around the parentheses, from
+/// the text after REFERENCES and returns it with the text that follows it. A
+/// table without a column gives no reference.
+fn parse_reference<'a>(
+    column_name: &str,
+    clause: &'a str,
+) -> crate::Result<(Option<ForeignKeyRef>, &'a str)> {
+    let invalid = |problem: &str| {
+        crate::YamlBaseError::TypeConversion(format!(
+            "Column '{column_name}' has an invalid REFERENCES clause '{clause}': {problem}"
+        ))
+    };
+
+    let table_end = clause
+        .find(|c: char| c == '(' || c == ')' || c.is_whitespace())
+        .unwrap_or(clause.len());
+    let (table, rest) = clause.split_at(table_end);
+    let rest = rest.trim_start();
+
+    if table.is_empty() {
+        return Err(invalid("the table name is missing"));
+    }
+    if rest.starts_with(')') {
+        return Err(invalid("unmatched ')'"));
+    }
+    let Some(inner) = rest.strip_prefix('(') else {
+        return Ok((None, rest));
+    };
+    let Some((referenced, rest)) = inner.split_once(')') else {
+        return Err(invalid("unclosed '('"));
+    };
+    let referenced = referenced.trim();
+    let rest = rest.trim_start();
+    if referenced.is_empty() || referenced.contains(['(', ',']) || rest.starts_with(['(', ')']) {
+        return Err(invalid("expected one column name in parentheses"));
+    }
+
+    let reference = ForeignKeyRef {
+        table: table.to_string(),
+        column: referenced.to_string(),
+    };
+    Ok((Some(reference), rest))
 }
 
 /// Splits a column type definition into its upper-cased name and the text
