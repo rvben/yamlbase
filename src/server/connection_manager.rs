@@ -12,7 +12,7 @@ use tracing::{debug, error, info, warn};
 use crate::config::Config;
 use crate::database::Storage;
 use crate::protocol::Connection;
-use crate::protocol::shared_catalog::SharedCatalog;
+use crate::protocol::shared_catalog::{SharedCatalog, SharedCatalogState};
 
 /// Connection statistics for monitoring
 #[derive(Debug, Clone)]
@@ -83,6 +83,16 @@ impl ConnectionManager {
             connection_semaphore: Arc::new(Semaphore::new(max_connections)),
             shared_catalog,
         })
+    }
+
+    /// Rebuild the PostgreSQL catalog from the current tables. Connections
+    /// opened from now on see it; open ones keep the catalog they started with.
+    pub async fn refresh_catalog(&self) -> crate::Result<()> {
+        if let Some(shared_catalog) = &self.shared_catalog {
+            let state = SharedCatalogState::new(self.storage.clone()).await?;
+            *shared_catalog.write().await = state;
+        }
+        Ok(())
     }
 
     /// Handle a new client connection with full stability features

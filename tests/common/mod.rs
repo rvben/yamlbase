@@ -94,8 +94,19 @@ fn diagnostics(process: &mut Child, log: &ServerLog) -> String {
 /// the server binds it, and a wildcard bind lets another socket on
 /// 127.0.0.1 with the same port receive the test's connections.
 fn start_server(yaml_file: &str, protocol: &str, extra_args: &[&str]) -> (Child, u16, ServerLog) {
+    start_server_in(Path::new("."), yaml_file, protocol, extra_args)
+}
+
+/// `start_server` with `dir` as the server's working directory.
+fn start_server_in(
+    dir: &Path,
+    yaml_file: &str,
+    protocol: &str,
+    extra_args: &[&str],
+) -> (Child, u16, ServerLog) {
     let (cmd, args) = get_yamlbase_command();
     let mut process = Command::new(cmd)
+        .current_dir(dir)
         .args(args)
         .args([
             "-f",
@@ -215,6 +226,30 @@ impl TestServer {
         server
     }
 
+    /// How many lines of server output so far contain `text`.
+    pub fn log_count(&self, text: &str) -> usize {
+        let lines = self.log.0.lock().unwrap_or_else(|e| e.into_inner());
+        lines.iter().filter(|line| line.contains(text)).count()
+    }
+
+    /// The end of the server's output, for failure messages.
+    pub fn log_tail(&self) -> String {
+        self.log.tail(15)
+    }
+
+    /// Wait until `count` lines of server output contain `text`.
+    pub fn wait_for_log(&self, text: &str, count: usize) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while self.log_count(text) < count {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the server did not log {text:?} {count} times:\n{}",
+                self.log_tail()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Connect with the `mysql` client crate over TCP.
     pub fn mysql_client(
         &self,
@@ -232,7 +267,16 @@ impl TestServer {
     }
 
     pub fn start_postgres(yaml_file: &str) -> Self {
-        let (process, port, log) = start_server(yaml_file, "postgres", &[]);
+        Self::start_postgres_with_args(yaml_file, &[])
+    }
+
+    pub fn start_postgres_with_args(yaml_file: &str, extra_args: &[&str]) -> Self {
+        Self::start_postgres_in(Path::new("."), yaml_file, extra_args)
+    }
+
+    /// Start a PostgreSQL-protocol server with `dir` as its working directory.
+    pub fn start_postgres_in(dir: &Path, yaml_file: &str, extra_args: &[&str]) -> Self {
+        let (process, port, log) = start_server_in(dir, yaml_file, "postgres", extra_args);
 
         let config = Arc::new(Config {
             file: PathBuf::from(yaml_file),
@@ -242,7 +286,7 @@ impl TestServer {
             username: "yamlbase".to_string(),
             password: "password".to_string(),
             verbose: false,
-            hot_reload: false,
+            hot_reload: extra_args.contains(&"--hot-reload"),
             log_level: "info".to_string(),
             database: None,
             allow_anonymous: false,

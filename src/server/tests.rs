@@ -88,3 +88,50 @@ tables:
     assert_eq!(server.config.username, "cli_user");
     assert_eq!(server.config.password, "cli_pass");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_edit_made_during_startup_is_loaded() {
+    let yaml = |table: &str| {
+        format!(
+            "database:\n  name: d\ntables:\n  {table}:\n    columns:\n      id: \"INTEGER PRIMARY KEY\"\n"
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("db.yaml");
+    std::fs::write(&file, yaml("before")).unwrap();
+
+    let config = Config {
+        file: file.clone(),
+        port: Some(0),
+        bind_address: "127.0.0.1".to_string(),
+        protocol: Protocol::Postgres,
+        username: "admin".to_string(),
+        password: "password".to_string(),
+        hot_reload: true,
+        verbose: false,
+        log_level: "error".to_string(),
+        database: None,
+        allow_anonymous: false,
+        max_connections: None,
+        connection_timeout: None,
+        idle_timeout: None,
+        enable_keepalive: false,
+    };
+
+    // The file has been read once the server exists, but nothing is running yet.
+    let server = Server::new(config).await.unwrap();
+    let database = server.storage.database();
+    assert!(database.read().await.get_table("before").is_some());
+    std::fs::write(&file, yaml("edited_table")).unwrap();
+    let running = tokio::spawn(server.run());
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while database.read().await.get_table("edited_table").is_none() {
+        assert!(
+            std::time::Instant::now() < deadline && !running.is_finished(),
+            "the edit was not loaded"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    running.abort();
+}

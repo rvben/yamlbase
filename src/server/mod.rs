@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tracing::{error, info};
 
 use crate::config::Config;
@@ -15,10 +16,16 @@ mod tests;
 pub struct Server {
     config: Arc<Config>,
     storage: Storage,
+    hot_reload: Option<(FileWatcher, mpsc::Receiver<()>)>,
 }
 
 impl Server {
     pub async fn new(mut config: Config) -> crate::Result<Self> {
+        // Created before the file is read, so that no edit falls in between
+        let hot_reload = config
+            .hot_reload
+            .then(|| FileWatcher::new(config.file.clone()));
+
         // Parse initial database
         let (database, auth_config) = parse_yaml_database(&config.file).await?;
 
@@ -37,10 +44,14 @@ impl Server {
         let config = Arc::new(config);
         let storage = Storage::new(database);
 
-        Ok(Self { config, storage })
+        Ok(Self {
+            config,
+            storage,
+            hot_reload,
+        })
     }
 
-    pub async fn run(self) -> crate::Result<()> {
+    pub async fn run(mut self) -> crate::Result<()> {
         let addr = format!(
             "{}:{}",
             self.config.bind_address,
@@ -48,14 +59,14 @@ impl Server {
         );
         info!("Starting YamlBase server on {}", addr);
 
-        // Set up hot reload if enabled
-        if self.config.hot_reload {
-            self.setup_hot_reload()?;
-        }
-
         // Create connection manager for stable connection handling
         let connection_manager =
             ConnectionManager::new(self.config.clone(), Arc::new(self.storage.clone())).await?;
+
+        // Set up hot reload if enabled
+        if let Some((watcher, changes)) = self.hot_reload.take() {
+            self.setup_hot_reload(watcher, changes, connection_manager.clone())?;
+        }
 
         // Start background monitoring for connection stability
         let _monitoring_handle = connection_manager.start_monitoring();
@@ -85,8 +96,12 @@ impl Server {
         }
     }
 
-    fn setup_hot_reload(&self) -> crate::Result<()> {
-        let (watcher, mut rx) = FileWatcher::new(self.config.file.clone());
+    fn setup_hot_reload(
+        &self,
+        watcher: FileWatcher,
+        mut changes: mpsc::Receiver<()>,
+        connection_manager: ConnectionManager,
+    ) -> crate::Result<()> {
         watcher
             .start()
             .map_err(|e| crate::YamlBaseError::Io(std::io::Error::other(e)))?;
@@ -95,17 +110,16 @@ impl Server {
         let config = self.config.clone();
 
         tokio::spawn(async move {
-            while let Some(()) = rx.recv().await {
+            while let Some(()) = changes.recv().await {
                 info!("Reloading database from file");
                 match parse_yaml_database(&config.file).await {
                     Ok((new_db, _auth)) => {
                         // Note: We don't update auth on hot reload for security reasons
                         // Auth changes require a server restart
-                        let db_arc = storage.database();
-                        let mut db = db_arc.write().await;
-                        *db = new_db;
-                        drop(db);
-                        storage.rebuild_indexes().await;
+                        storage.replace_database(new_db).await;
+                        if let Err(e) = connection_manager.refresh_catalog().await {
+                            error!("Failed to refresh the catalog after a reload: {}", e);
+                        }
                         info!("Database reloaded successfully");
                     }
                     Err(e) => {
