@@ -106,8 +106,9 @@ impl YamlColumn {
                         column.default_value = Some("CURRENT_TIMESTAMP".to_string());
                         i += 2;
                     } else {
-                        column.default_value = Some(parts[i + 1].to_string());
-                        i += 2;
+                        let words = default_words(&parts[i + 1..]);
+                        column.default_value = Some(parts[i + 1..i + 1 + words].join(" "));
+                        i += 1 + words;
                     }
                 }
                 "REFERENCES" if i + 1 < parts.len() => {
@@ -168,6 +169,24 @@ impl YamlColumn {
         }
         Ok(sql_type)
     }
+}
+
+/// How many words the default value at the start of `words` takes: all words up
+/// to the closing quote if it is a quoted string, otherwise one.
+fn default_words(words: &[&str]) -> usize {
+    if !words[0].starts_with('\'') {
+        return 1;
+    }
+    // A quote inside the string is doubled, so the string is complete once the
+    // number of quotes is even.
+    let mut quotes = 0;
+    for (index, word) in words.iter().enumerate() {
+        quotes += word.matches('\'').count();
+        if quotes % 2 == 0 {
+            return index + 1;
+        }
+    }
+    1
 }
 
 /// Reads `table(column)`, with whitespace allowed around the parentheses, from

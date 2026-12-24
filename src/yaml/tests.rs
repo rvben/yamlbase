@@ -267,6 +267,35 @@ fn test_malformed_references_are_errors() {
     assert!(crate::yaml::parse_yaml_database_str(yaml).is_err());
 }
 
+#[test]
+fn test_words_in_a_quoted_default_are_not_constraints() {
+    let parse = |type_def: &str| crate::yaml::schema::YamlColumn::parse("c".to_string(), type_def);
+    for (type_def, default) in [
+        (
+            "TEXT DEFAULT 'see references (appendix)'",
+            "'SEE REFERENCES (APPENDIX)'",
+        ),
+        (
+            "TEXT DEFAULT 'it''s unique, references x)y('",
+            "'IT''S UNIQUE, REFERENCES X)Y('",
+        ),
+        ("TEXT DEFAULT 'pending'", "'PENDING'"),
+        ("TEXT DEFAULT ''", "''"),
+        ("INTEGER DEFAULT 5", "5"),
+    ] {
+        let column = parse(type_def).expect(type_def);
+        assert_eq!(column.default_value.as_deref(), Some(default), "{type_def}");
+        assert!(column.references.is_none(), "{type_def}");
+        assert!(!column.is_unique && column.is_nullable, "{type_def}");
+
+        // Constraints after the default still count.
+        let column = parse(&format!("{type_def} NOT NULL REFERENCES users(id)")).unwrap();
+        assert_eq!(column.default_value.as_deref(), Some(default), "{type_def}");
+        assert!(!column.is_nullable, "{type_def}");
+        assert_eq!(column.references.unwrap().table, "USERS", "{type_def}");
+    }
+}
+
 /// Loads a one-row table whose `v` column has `column_type` and holds the
 /// YAML text `literal`, returning the stored cell.
 fn load_cell(column_type: &str, literal: &str) -> crate::Result<crate::database::Value> {
