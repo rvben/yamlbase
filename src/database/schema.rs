@@ -394,6 +394,51 @@ impl Value {
                 }
             }
 
+            // A date is the start of its day.
+            (Value::Date(a), Value::Timestamp(b)) => Some(a.and_time(NaiveTime::MIN).cmp(b)),
+            (Value::Timestamp(a), Value::Date(b)) => Some(a.cmp(&b.and_time(NaiveTime::MIN))),
+
+            // A quoted literal takes the type of the other side.
+            (Value::Text(text), typed) => typed.parse_like(text)?.compare(typed),
+            (typed, Value::Text(text)) => typed.compare(&typed.parse_like(text)?),
+
+            _ => None,
+        }
+    }
+
+    /// Whether two values are equal when compared as `compare` does.
+    pub fn equals(&self, other: &Value) -> bool {
+        self == other || self.compare(other) == Some(std::cmp::Ordering::Equal)
+    }
+
+    /// Reads text as a value of the same type as this one.
+    fn parse_like(&self, text: &str) -> Option<Value> {
+        let text = text.trim();
+        match self {
+            Value::Boolean(_) => match text.to_lowercase().as_str() {
+                "t" | "true" | "1" | "yes" | "on" => Some(Value::Boolean(true)),
+                "f" | "false" | "0" | "no" | "off" => Some(Value::Boolean(false)),
+                _ => None,
+            },
+            Value::Date(_) | Value::Timestamp(_) => {
+                let date = || {
+                    NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                        .ok()
+                        .map(Value::Date)
+                };
+                let timestamp = |format| {
+                    let timestamp = NaiveDateTime::parse_from_str(text, format);
+                    timestamp.ok().map(Value::Timestamp)
+                };
+                date()
+                    .or_else(|| timestamp("%Y-%m-%d %H:%M:%S%.f"))
+                    .or_else(|| timestamp("%Y-%m-%dT%H:%M:%S%.f"))
+            }
+            Value::Time(_) => NaiveTime::parse_from_str(text, "%H:%M:%S%.f")
+                .or_else(|_| NaiveTime::parse_from_str(text, "%H:%M"))
+                .ok()
+                .map(Value::Time),
+            Value::Uuid(_) => text.parse().ok().map(Value::Uuid),
             _ => None,
         }
     }

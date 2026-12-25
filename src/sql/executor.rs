@@ -828,8 +828,8 @@ impl QueryExecutor {
                 }),
             },
             // Comparison operators
-            BinaryOperator::Eq => Ok(Value::Boolean(left == right)),
-            BinaryOperator::NotEq => Ok(Value::Boolean(left != right)),
+            BinaryOperator::Eq => Ok(Value::Boolean(left.equals(right))),
+            BinaryOperator::NotEq => Ok(Value::Boolean(!left.equals(right))),
             BinaryOperator::Lt => {
                 if let Some(ord) = left.compare(right) {
                     Ok(Value::Boolean(ord.is_lt()))
@@ -1413,6 +1413,13 @@ impl QueryExecutor {
         // Check if we have a primary key
         let pk_idx = table.primary_key_index?;
         let pk_column = &table.columns[pk_idx].name;
+        // The index only finds values of the type the column stores. Any other
+        // literal, such as '1' for an integer, has to be compared row by row.
+        let as_key = |literal: &sqlparser::ast::Value| {
+            let value = self.sql_value_to_db_value(literal).ok()?;
+            let stored = table.rows.first()?.get(pk_idx)?;
+            (std::mem::discriminant(&value) == std::mem::discriminant(stored)).then_some(value)
+        };
 
         // Look for simple equality: WHERE primary_key = value
         if let Expr::BinaryOp { left, op, right } = where_expr
@@ -1424,7 +1431,7 @@ impl QueryExecutor {
             {
                 // Extract the value from the right side
                 if let Expr::Value(sql_value) = right.as_ref() {
-                    return self.sql_value_to_db_value(sql_value).ok();
+                    return as_key(sql_value);
                 }
             }
             // Also check if right side is the column (value = primary_key)
@@ -1432,7 +1439,7 @@ impl QueryExecutor {
                 && ident.value.to_lowercase() == pk_column.to_lowercase()
                 && let Expr::Value(sql_value) = left.as_ref()
             {
-                return self.sql_value_to_db_value(sql_value).ok();
+                return as_key(sql_value);
             }
         }
 
@@ -1821,7 +1828,7 @@ impl QueryExecutor {
         // Check if target_value exists in the first column of subquery results
         let found = result.rows.iter().any(|subquery_row| {
             if !subquery_row.is_empty() {
-                target_value == subquery_row[0]
+                target_value.equals(&subquery_row[0])
             } else {
                 false
             }
@@ -1887,7 +1894,7 @@ impl QueryExecutor {
         // Check if target_value exists in the first column of subquery results
         let found = result.rows.iter().any(|subquery_row| {
             if !subquery_row.is_empty() {
-                target_value == subquery_row[0]
+                target_value.equals(&subquery_row[0])
             } else {
                 false
             }
@@ -1913,7 +1920,7 @@ impl QueryExecutor {
 
         for list_expr in list {
             let list_value = self.get_expr_value(list_expr, row, table)?;
-            if value == list_value {
+            if value.equals(&list_value) {
                 return Ok(!negated);
             }
         }
@@ -1933,7 +1940,7 @@ impl QueryExecutor {
 
         for list_expr in list {
             let list_value = self.get_expr_value_async(list_expr, row, table).await?;
-            if value == list_value {
+            if value.equals(&list_value) {
                 return Ok(!negated);
             }
         }
@@ -2051,10 +2058,14 @@ impl QueryExecutor {
                     "Comparing values: left={:?}, right={:?}, op={:?}",
                     left_val, right_val, op
                 );
+                // A comparison with NULL is unknown, so it selects no row.
+                if left_val == Value::Null || right_val == Value::Null {
+                    return Ok(false);
+                }
 
                 match op {
-                    BinaryOperator::Eq => Ok(left_val == right_val),
-                    BinaryOperator::NotEq => Ok(left_val != right_val),
+                    BinaryOperator::Eq => Ok(left_val.equals(&right_val)),
+                    BinaryOperator::NotEq => Ok(!left_val.equals(&right_val)),
                     BinaryOperator::Lt => {
                         if let Some(ord) = left_val.compare(&right_val) {
                             Ok(ord.is_lt())
@@ -2120,10 +2131,14 @@ impl QueryExecutor {
                     "Comparing values: left={:?}, right={:?}, op={:?}",
                     left_val, right_val, op
                 );
+                // A comparison with NULL is unknown, so it selects no row.
+                if left_val == Value::Null || right_val == Value::Null {
+                    return Ok(false);
+                }
 
                 match op {
-                    BinaryOperator::Eq => Ok(left_val == right_val),
-                    BinaryOperator::NotEq => Ok(left_val != right_val),
+                    BinaryOperator::Eq => Ok(left_val.equals(&right_val)),
+                    BinaryOperator::NotEq => Ok(!left_val.equals(&right_val)),
                     BinaryOperator::Lt => {
                         if let Some(ord) = left_val.compare(&right_val) {
                             Ok(ord.is_lt())
@@ -2578,7 +2593,7 @@ impl QueryExecutor {
                         match list_expr {
                             Expr::Value(v) => {
                                 let list_value = self.sql_value_to_db_value(v)?;
-                                if value == list_value {
+                                if value.equals(&list_value) {
                                     found = true;
                                     break;
                                 }
@@ -2586,7 +2601,7 @@ impl QueryExecutor {
                             _ => {
                                 let list_value =
                                     self.get_expr_value_async(list_expr, row, table).await?;
-                                if value == list_value {
+                                if value.equals(&list_value) {
                                     found = true;
                                     break;
                                 }
@@ -2846,6 +2861,9 @@ impl QueryExecutor {
                 let left_val = self.get_expr_value(left, row, table)?;
                 let right_val = self.get_expr_value(right, row, table)?;
 
+                if is_comparison(op) && (left_val == Value::Null || right_val == Value::Null) {
+                    return Ok(Value::Null);
+                }
                 match op {
                     BinaryOperator::Plus => match (&left_val, &right_val) {
                         (Value::Integer(l), Value::Integer(r)) => Ok(Value::Integer(l + r)),
@@ -3050,14 +3068,14 @@ impl QueryExecutor {
                     match list_expr {
                         Expr::Value(v) => {
                             let list_value = self.sql_value_to_db_value(v)?;
-                            if value == list_value {
+                            if value.equals(&list_value) {
                                 found = true;
                                 break;
                             }
                         }
                         _ => {
                             let list_value = self.get_expr_value(list_expr, row, table)?;
-                            if value == list_value {
+                            if value.equals(&list_value) {
                                 found = true;
                                 break;
                             }
@@ -7475,8 +7493,8 @@ impl QueryExecutor {
 
                 // Perform the binary operation on the values directly
                 match op {
-                    BinaryOperator::Eq => Ok(Value::Boolean(left_val == right_val)),
-                    BinaryOperator::NotEq => Ok(Value::Boolean(left_val != right_val)),
+                    BinaryOperator::Eq => Ok(Value::Boolean(left_val.equals(&right_val))),
+                    BinaryOperator::NotEq => Ok(Value::Boolean(!left_val.equals(&right_val))),
                     BinaryOperator::Lt => match (&left_val, &right_val) {
                         (Value::Integer(l), Value::Integer(r)) => Ok(Value::Boolean(l < r)),
                         (Value::Decimal(l), Value::Decimal(r)) => Ok(Value::Boolean(l < r)),
@@ -8296,7 +8314,7 @@ impl QueryExecutor {
 
             for (condition, result) in conditions.iter().zip(results.iter()) {
                 let condition_value = self.get_expr_value_async(condition, row, table).await?;
-                if operand_value == condition_value {
+                if operand_value.equals(&condition_value) {
                     return self.get_expr_value_async(result, row, table).await;
                 }
             }
@@ -8334,7 +8352,7 @@ impl QueryExecutor {
 
             for (condition, result) in conditions.iter().zip(results.iter()) {
                 let condition_value = self.get_expr_value(condition, row, table)?;
-                if operand_value == condition_value {
+                if operand_value.equals(&condition_value) {
                     return self.get_expr_value(result, row, table);
                 }
             }
@@ -8370,7 +8388,7 @@ impl QueryExecutor {
 
             for (condition, result) in conditions.iter().zip(results.iter()) {
                 let condition_value = self.evaluate_constant_expr(condition)?;
-                if operand_value == condition_value {
+                if operand_value.equals(&condition_value) {
                     return self.evaluate_constant_expr(result);
                 }
             }
@@ -8409,9 +8427,12 @@ impl QueryExecutor {
         op: &BinaryOperator,
         right_val: &Value,
     ) -> crate::Result<Value> {
+        if *left_val == Value::Null || *right_val == Value::Null {
+            return Ok(Value::Boolean(false));
+        }
         let result = match op {
-            BinaryOperator::Eq => left_val == right_val,
-            BinaryOperator::NotEq => left_val != right_val,
+            BinaryOperator::Eq => left_val.equals(right_val),
+            BinaryOperator::NotEq => !left_val.equals(right_val),
             BinaryOperator::Lt => {
                 if let Some(ord) = left_val.compare(right_val) {
                     ord.is_lt()
@@ -9216,6 +9237,8 @@ impl QueryExecutor {
         const MAX_JOIN_RESULT_ROWS: usize = 1_000_000; // 1 million rows maximum
         // Equality joins can have a small result even when the Cartesian
         // estimate is huge. Index supported keys and cap actual emitted rows.
+        // Keys of different types can be equal without having the same hash.
+        let mut key_type = None;
         if let JoinOperator::Inner(JoinConstraint::On(Expr::BinaryOp {
             left,
             op: BinaryOperator::Eq,
@@ -9228,8 +9251,13 @@ impl QueryExecutor {
                 .map(|row| row.get(left_column))
                 .chain(right_table.rows.iter().map(|row| row.get(right_column)))
                 .all(|value| {
-                    value.is_some_and(|value| {
-                        !matches!(value, Value::Float(_) | Value::Double(_) | Value::Json(_))
+                    value.is_some_and(|value| match value {
+                        Value::Null => true,
+                        Value::Float(_) | Value::Double(_) | Value::Json(_) => false,
+                        value => {
+                            let this = std::mem::discriminant(value);
+                            *key_type.get_or_insert(this) == this
+                        }
                     })
                 })
         {
@@ -9532,8 +9560,8 @@ impl QueryExecutor {
                             return Ok(false);
                         }
                         match op {
-                            BinaryOperator::Eq => Ok(left_val == right_val),
-                            BinaryOperator::NotEq => Ok(left_val != right_val),
+                            BinaryOperator::Eq => Ok(left_val.equals(&right_val)),
+                            BinaryOperator::NotEq => Ok(!left_val.equals(&right_val)),
                             BinaryOperator::Lt => {
                                 if let Some(ord) = left_val.compare(&right_val) {
                                     Ok(ord.is_lt())
@@ -9704,7 +9732,7 @@ impl QueryExecutor {
 
                 for item in list {
                     let item_value = self.get_join_expr_value(item, row, tables, table_aliases)?;
-                    if self.compare_values_equal(&value, &item_value) {
+                    if value.equals(&item_value) {
                         return Ok(!negated);
                     }
                 }
@@ -10539,7 +10567,7 @@ impl QueryExecutor {
                     for (i, condition) in conditions.iter().enumerate() {
                         let condition_val =
                             self.get_join_expr_value(condition, row, tables, table_aliases)?;
-                        if self.compare_values_equal(&operand_val, &condition_val) {
+                        if operand_val.equals(&condition_val) {
                             return self.get_join_expr_value(
                                 &results[i],
                                 row,
@@ -10635,7 +10663,7 @@ impl QueryExecutor {
 
                 for item in list {
                     let item_val = self.get_join_expr_value(item, row, tables, table_aliases)?;
-                    if self.compare_values_equal(&val, &item_val) {
+                    if val.equals(&item_val) {
                         return Ok(Value::Boolean(true));
                     }
                 }
@@ -10717,80 +10745,6 @@ impl QueryExecutor {
                     "Expression type not supported in JOIN conditions".to_string(),
                 ))
             }
-        }
-    }
-
-    /// Compare two values for equality in JOIN contexts
-    fn compare_values_equal(&self, left: &Value, right: &Value) -> bool {
-        match (left, right) {
-            (Value::Integer(a), Value::Integer(b)) => a == b,
-            (Value::Float(a), Value::Float(b)) => a == b,
-            (Value::Double(a), Value::Double(b)) => a == b,
-            (Value::Decimal(a), Value::Decimal(b)) => a == b,
-            // Cross-type numeric comparisons
-            (Value::Integer(a), Value::Float(b)) => *a as f32 == *b,
-            (Value::Integer(a), Value::Double(b)) => *a as f64 == *b,
-            (Value::Float(a), Value::Integer(b)) => *a == *b as f32,
-            (Value::Float(a), Value::Double(b)) => *a as f64 == *b,
-            (Value::Double(a), Value::Integer(b)) => *a == *b as f64,
-            (Value::Double(a), Value::Float(b)) => *a == *b as f64,
-            // Other types
-            (Value::Text(a), Value::Text(b)) => a == b,
-            (Value::Boolean(a), Value::Boolean(b)) => a == b,
-            (Value::Date(a), Value::Date(b)) => a == b,
-            (Value::Time(a), Value::Time(b)) => a == b,
-            (Value::Timestamp(a), Value::Timestamp(b)) => a == b,
-            (Value::Uuid(a), Value::Uuid(b)) => a == b,
-            (Value::Json(a), Value::Json(b)) => a == b,
-            (Value::Null, Value::Null) => true,
-            (Value::Null, _) | (_, Value::Null) => false,
-            // Handle Text to Numeric type coercion for equality
-            (Value::Text(a), Value::Integer(b)) => {
-                // Try to parse text as integer
-                a.parse::<i64>().map(|a_int| a_int == *b).unwrap_or(false)
-            }
-            (Value::Integer(a), Value::Text(b)) => {
-                // Try to parse text as integer
-                b.parse::<i64>().map(|b_int| *a == b_int).unwrap_or(false)
-            }
-            (Value::Text(a), Value::Double(b)) => {
-                // Try to parse text as double
-                a.parse::<f64>()
-                    .map(|a_double| a_double == *b)
-                    .unwrap_or(false)
-            }
-            (Value::Double(a), Value::Text(b)) => {
-                // Try to parse text as double
-                b.parse::<f64>()
-                    .map(|b_double| *a == b_double)
-                    .unwrap_or(false)
-            }
-            (Value::Text(a), Value::Float(b)) => {
-                // Try to parse text as float
-                a.parse::<f32>()
-                    .map(|a_float| a_float == *b)
-                    .unwrap_or(false)
-            }
-            (Value::Float(a), Value::Text(b)) => {
-                // Try to parse text as float
-                b.parse::<f32>()
-                    .map(|b_float| *a == b_float)
-                    .unwrap_or(false)
-            }
-            (Value::Text(a), Value::Decimal(b)) => {
-                // Try to parse text as decimal
-                a.parse::<rust_decimal::Decimal>()
-                    .map(|a_decimal| a_decimal == *b)
-                    .unwrap_or(false)
-            }
-            (Value::Decimal(a), Value::Text(b)) => {
-                // Try to parse text as decimal
-                b.parse::<rust_decimal::Decimal>()
-                    .map(|b_decimal| *a == b_decimal)
-                    .unwrap_or(false)
-            }
-            // Different types are not equal
-            _ => false,
         }
     }
 
@@ -11755,9 +11709,13 @@ impl QueryExecutor {
                 let left_val = self.evaluate_joined_expression(left, row, column_mapping)?;
                 let right_val = self.evaluate_joined_expression(right, row, column_mapping)?;
 
+                if is_comparison(op) && (left_val == Value::Null || right_val == Value::Null) {
+                    return Ok(false);
+                }
+
                 match op {
-                    BinaryOperator::Eq => Ok(left_val == right_val),
-                    BinaryOperator::NotEq => Ok(left_val != right_val),
+                    BinaryOperator::Eq => Ok(left_val.equals(&right_val)),
+                    BinaryOperator::NotEq => Ok(!left_val.equals(&right_val)),
                     BinaryOperator::Lt => Ok(self.compare_values(&left_val, &right_val)? < 0),
                     BinaryOperator::LtEq => Ok(self.compare_values(&left_val, &right_val)? <= 0),
                     BinaryOperator::Gt => Ok(self.compare_values(&left_val, &right_val)? > 0),
@@ -11861,9 +11819,13 @@ impl QueryExecutor {
                 let left_val = self.evaluate_joined_expression(left, row, column_mapping)?;
                 let right_val = self.evaluate_joined_expression(right, row, column_mapping)?;
 
+                if is_comparison(op) && (left_val == Value::Null || right_val == Value::Null) {
+                    return Ok(Value::Null);
+                }
+
                 match op {
-                    BinaryOperator::Eq => Ok(Value::Boolean(left_val == right_val)),
-                    BinaryOperator::NotEq => Ok(Value::Boolean(left_val != right_val)),
+                    BinaryOperator::Eq => Ok(Value::Boolean(left_val.equals(&right_val))),
+                    BinaryOperator::NotEq => Ok(Value::Boolean(!left_val.equals(&right_val))),
                     BinaryOperator::Lt => Ok(Value::Boolean(
                         self.compare_values(&left_val, &right_val)? < 0,
                     )),
@@ -11904,7 +11866,7 @@ impl QueryExecutor {
                 for list_expr in list {
                     let list_val =
                         self.evaluate_joined_expression(list_expr, row, column_mapping)?;
-                    if expr_val == list_val {
+                    if expr_val.equals(&list_val) {
                         found = true;
                         break;
                     }
@@ -12461,85 +12423,16 @@ impl QueryExecutor {
         Ok(values)
     }
 
-    // Helper method to compare two values for MIN/MAX calculations
+    /// Compares two values that are not NULL, for MIN, MAX and conditions.
     fn compare_values(&self, a: &Value, b: &Value) -> crate::Result<i32> {
         match (a, b) {
-            (Value::Integer(a), Value::Integer(b)) => Ok(a.cmp(b) as i32),
-            (Value::Integer(a), Value::Float(b)) => Ok((*a as f32)
-                .partial_cmp(b)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                as i32),
-            (Value::Integer(a), Value::Double(b)) => Ok((*a as f64)
-                .partial_cmp(b)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                as i32),
-            (Value::Float(a), Value::Integer(b)) => {
-                Ok(a.partial_cmp(&(*b as f32))
-                    .unwrap_or(std::cmp::Ordering::Equal) as i32)
-            }
-            (Value::Float(a), Value::Float(b)) => {
-                Ok(a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal) as i32)
-            }
-            (Value::Float(a), Value::Double(b)) => Ok((*a as f64)
-                .partial_cmp(b)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                as i32),
-            (Value::Double(a), Value::Integer(b)) => {
-                Ok(a.partial_cmp(&(*b as f64))
-                    .unwrap_or(std::cmp::Ordering::Equal) as i32)
-            }
-            (Value::Double(a), Value::Float(b)) => {
-                Ok(a.partial_cmp(&(*b as f64))
-                    .unwrap_or(std::cmp::Ordering::Equal) as i32)
-            }
-            (Value::Double(a), Value::Double(b)) => {
-                Ok(a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal) as i32)
-            }
-            (Value::Text(a), Value::Text(b)) => Ok(a.cmp(b) as i32),
-            (Value::Date(a), Value::Date(b)) => Ok(a.cmp(b) as i32),
-            (Value::Boolean(a), Value::Boolean(b)) => Ok(a.cmp(b) as i32),
-            // Cross-type numeric comparisons
-            (Value::Decimal(a), Value::Integer(b)) => {
-                let b_dec = rust_decimal::Decimal::from(*b);
-                Ok(a.cmp(&b_dec) as i32)
-            }
-            (Value::Integer(a), Value::Decimal(b)) => {
-                let a_dec = rust_decimal::Decimal::from(*a);
-                Ok(a_dec.cmp(b) as i32)
-            }
-            (Value::Decimal(a), Value::Float(b)) => {
-                if let Some(b_dec) = rust_decimal::Decimal::from_f32_retain(*b) {
-                    Ok(a.cmp(&b_dec) as i32)
-                } else {
-                    Ok(std::cmp::Ordering::Equal as i32)
-                }
-            }
-            (Value::Float(a), Value::Decimal(b)) => {
-                if let Some(a_dec) = rust_decimal::Decimal::from_f32_retain(*a) {
-                    Ok(a_dec.cmp(b) as i32)
-                } else {
-                    Ok(std::cmp::Ordering::Equal as i32)
-                }
-            }
-            (Value::Decimal(a), Value::Double(b)) => {
-                if let Some(b_dec) = rust_decimal::Decimal::from_f64_retain(*b) {
-                    Ok(a.cmp(&b_dec) as i32)
-                } else {
-                    Ok(std::cmp::Ordering::Equal as i32)
-                }
-            }
-            (Value::Double(a), Value::Decimal(b)) => {
-                if let Some(a_dec) = rust_decimal::Decimal::from_f64_retain(*a) {
-                    Ok(a_dec.cmp(b) as i32)
-                } else {
-                    Ok(std::cmp::Ordering::Equal as i32)
-                }
-            }
-            (Value::Decimal(a), Value::Decimal(b)) => Ok(a.cmp(b) as i32),
-            _ => Err(YamlBaseError::Database {
-                message: format!("Cannot compare incompatible types: {:?} and {:?}", a, b),
-            }),
+            (Value::Null, _) | (_, Value::Null) => None,
+            _ => a.compare(b),
         }
+        .map(|ordering| ordering as i32)
+        .ok_or_else(|| YamlBaseError::Database {
+            message: format!("Cannot compare incompatible types: {a:?} and {b:?}"),
+        })
     }
 
     /// Safely parse numeric values with proper handling of scientific notation and overflow
@@ -13297,9 +13190,13 @@ impl QueryExecutor {
                 let left_val = self.evaluate_expr_with_columns(left, row, columns)?;
                 let right_val = self.evaluate_expr_with_columns(right, row, columns)?;
 
+                if is_comparison(op) && (left_val == Value::Null || right_val == Value::Null) {
+                    return Ok(false);
+                }
+
                 match op {
-                    BinaryOperator::Eq => Ok(left_val == right_val),
-                    BinaryOperator::NotEq => Ok(left_val != right_val),
+                    BinaryOperator::Eq => Ok(left_val.equals(&right_val)),
+                    BinaryOperator::NotEq => Ok(!left_val.equals(&right_val)),
                     BinaryOperator::Lt => {
                         if let Some(ord) = left_val.compare(&right_val) {
                             Ok(ord.is_lt())
@@ -13393,7 +13290,7 @@ impl QueryExecutor {
                 let mut found = false;
                 for list_expr in list {
                     let list_value = self.evaluate_expr_with_columns(list_expr, row, columns)?;
-                    if value == list_value {
+                    if value.equals(&list_value) {
                         found = true;
                         break;
                     }
@@ -13481,6 +13378,10 @@ impl QueryExecutor {
                 let left_val = self.evaluate_expr_with_columns(left, row, columns)?;
                 let right_val = self.evaluate_expr_with_columns(right, row, columns)?;
 
+                if is_comparison(op) && (left_val == Value::Null || right_val == Value::Null) {
+                    return Ok(Value::Null);
+                }
+
                 match op {
                     BinaryOperator::Plus => match (&left_val, &right_val) {
                         (Value::Integer(a), Value::Integer(b)) => Ok(Value::Integer(a + b)),
@@ -13518,8 +13419,8 @@ impl QueryExecutor {
                             "Unsupported types for multiplication".to_string(),
                         )),
                     },
-                    BinaryOperator::Eq => Ok(Value::Boolean(left_val == right_val)),
-                    BinaryOperator::NotEq => Ok(Value::Boolean(left_val != right_val)),
+                    BinaryOperator::Eq => Ok(Value::Boolean(left_val.equals(&right_val))),
+                    BinaryOperator::NotEq => Ok(Value::Boolean(!left_val.equals(&right_val))),
                     BinaryOperator::Lt => {
                         if let Some(ord) = left_val.compare(&right_val) {
                             Ok(Value::Boolean(ord.is_lt()))
@@ -13550,12 +13451,20 @@ impl QueryExecutor {
                     }
                     BinaryOperator::And => match (&left_val, &right_val) {
                         (Value::Boolean(a), Value::Boolean(b)) => Ok(Value::Boolean(*a && *b)),
+                        (Value::Boolean(false), Value::Null)
+                        | (Value::Null, Value::Boolean(false)) => Ok(Value::Boolean(false)),
+                        (Value::Boolean(_) | Value::Null, Value::Null)
+                        | (Value::Null, Value::Boolean(_)) => Ok(Value::Null),
                         _ => Err(YamlBaseError::NotImplemented(
                             "AND operator requires boolean operands in CTE expressions".to_string(),
                         )),
                     },
                     BinaryOperator::Or => match (&left_val, &right_val) {
                         (Value::Boolean(a), Value::Boolean(b)) => Ok(Value::Boolean(*a || *b)),
+                        (Value::Boolean(true), Value::Null)
+                        | (Value::Null, Value::Boolean(true)) => Ok(Value::Boolean(true)),
+                        (Value::Boolean(_) | Value::Null, Value::Null)
+                        | (Value::Null, Value::Boolean(_)) => Ok(Value::Null),
                         _ => Err(YamlBaseError::NotImplemented(
                             "OR operator requires boolean operands in CTE expressions".to_string(),
                         )),
@@ -13690,7 +13599,7 @@ impl QueryExecutor {
                 let mut found = false;
                 for list_expr in list {
                     let list_value = self.evaluate_expr_with_columns(list_expr, row, columns)?;
-                    if value == list_value {
+                    if value.equals(&list_value) {
                         found = true;
                         break;
                     }
@@ -13773,7 +13682,7 @@ impl QueryExecutor {
                         };
                         let left = self.evaluate_expr_with_columns(left, row, columns)?;
                         let right = self.evaluate_expr_with_columns(right, row, columns)?;
-                        Ok(if self.compare_values_equal(&left, &right) {
+                        Ok(if left.equals(&right) {
                             Value::Null
                         } else {
                             left
@@ -15454,13 +15363,14 @@ impl QueryExecutor {
                             self.evaluate_expr_with_columns(left, combined_row, combined_columns)?;
                         let right_val =
                             self.evaluate_expr_with_columns(right, combined_row, combined_columns)?;
+                        if is_comparison(op)
+                            && (left_val == Value::Null || right_val == Value::Null)
+                        {
+                            return Ok(false);
+                        }
                         match op {
-                            BinaryOperator::Eq => {
-                                Ok(left_val.compare(&right_val) == Some(std::cmp::Ordering::Equal))
-                            }
-                            BinaryOperator::NotEq => {
-                                Ok(left_val.compare(&right_val) != Some(std::cmp::Ordering::Equal))
-                            }
+                            BinaryOperator::Eq => Ok(left_val.equals(&right_val)),
+                            BinaryOperator::NotEq => Ok(!left_val.equals(&right_val)),
                             BinaryOperator::Lt => {
                                 Ok(left_val.compare(&right_val) == Some(std::cmp::Ordering::Less))
                             }
@@ -15490,6 +15400,9 @@ impl QueryExecutor {
                 negated,
             } => {
                 let val = self.evaluate_expr_with_columns(expr, combined_row, combined_columns)?;
+                if val == Value::Null {
+                    return Ok(false);
+                }
 
                 let mut found = false;
                 for item_expr in list {
@@ -15545,6 +15458,18 @@ pub(crate) fn apply_limit_offset<T>(
         None => usize::MAX,
     };
     Ok(rows.into_iter().skip(skip).take(take).collect())
+}
+
+fn is_comparison(op: &BinaryOperator) -> bool {
+    matches!(
+        op,
+        BinaryOperator::Eq
+            | BinaryOperator::NotEq
+            | BinaryOperator::Lt
+            | BinaryOperator::LtEq
+            | BinaryOperator::Gt
+            | BinaryOperator::GtEq
+    )
 }
 
 /// The row count a LIMIT or OFFSET clause names: a non-negative integer literal.
