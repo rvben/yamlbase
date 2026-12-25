@@ -151,10 +151,9 @@ impl MySqlProtocol {
             // Verify password
             let expected = compute_auth_response(&self.config.password, &state.auth_data);
             debug!(
-                "Password check - auth_response len: {}, expected len: {}, config password: {}",
+                "Password check - auth_response len: {}, expected len: {}",
                 auth_response.len(),
-                expected.len(),
-                self.config.password
+                expected.len()
             );
 
             // Check if client requested caching_sha2_password
@@ -201,10 +200,7 @@ impl MySqlProtocol {
             } else {
                 // Use mysql_native_password authentication
                 if auth_response != expected {
-                    debug!(
-                        "Password mismatch - expected: {:?}, got: {:?}",
-                        expected, auth_response
-                    );
+                    debug!("Password mismatch");
                     self.send_error(&mut stream, &mut state, 1045, "28000", "Access denied")
                         .await?;
                     return Ok(());

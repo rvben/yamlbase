@@ -144,3 +144,81 @@ fn encryption_requests_are_declined_and_the_login_continues() {
     stream.write_all(&startup_packet()).expect("startup");
     assert_eq!(receive(&mut stream), PASSWORD_REQUEST);
 }
+
+fn read_mysql_packet(stream: &mut TcpStream) -> (u8, Vec<u8>) {
+    let header: [u8; 4] = receive(stream);
+    let length = u32::from_le_bytes([header[0], header[1], header[2], 0]) as usize;
+    let mut payload = vec![0; length];
+    stream.read_exact(&mut payload).expect("payload");
+    (header[3], payload)
+}
+
+fn write_mysql_packet(stream: &mut TcpStream, sequence: u8, payload: &[u8]) {
+    let mut packet = (payload.len() as u32).to_le_bytes()[..3].to_vec();
+    packet.push(sequence);
+    packet.extend_from_slice(payload);
+    stream.write_all(&packet).expect("packet");
+}
+
+/// Log in over MySQL with a caching_sha2_password client that sends its
+/// password in clear text, and return the first byte of the server's verdict.
+fn mysql_clear_text_login(server: &TestServer, password: &str) -> u8 {
+    const PROTOCOL_41: u32 = 0x200;
+    const SECURE_CONNECTION: u32 = 0x8000;
+
+    let mut stream = raw(server);
+    let (sequence, _handshake) = read_mysql_packet(&mut stream);
+    let mut response = (PROTOCOL_41 | SECURE_CONNECTION).to_le_bytes().to_vec();
+    response.extend_from_slice(&0x0100_0000u32.to_le_bytes());
+    response.push(33);
+    response.extend_from_slice(&[0; 23]);
+    response.extend_from_slice(b"admin\0");
+    response.push(0); // No password hash
+    write_mysql_packet(&mut stream, sequence + 1, &response);
+
+    let (sequence, switch) = read_mysql_packet(&mut stream);
+    assert!(switch.starts_with(b"\xfecaching_sha2_password\0"));
+    write_mysql_packet(&mut stream, sequence + 1, &[1; 32]);
+
+    let (sequence, full_authentication) = read_mysql_packet(&mut stream);
+    assert_eq!(full_authentication, [1, 4]);
+    write_mysql_packet(
+        &mut stream,
+        sequence + 1,
+        format!("{password}\0").as_bytes(),
+    );
+    read_mysql_packet(&mut stream).1[0]
+}
+
+/// The passwords in these tests start with "s3cret". Fail when the log has that
+/// text, or its bytes as `{:?}` prints them.
+fn assert_no_password_in_log(server: &TestServer) {
+    for form in ["s3cret", "115, 51, 99, 114"] {
+        assert_eq!(server.log_count(form), 0, "{form}: {}", server.log_tail());
+    }
+}
+
+#[test]
+fn passwords_are_not_logged() {
+    let (server, _file) = start(&["--log-level", "debug"]);
+
+    assert!(connect(&server, "admin", Some("s3cret-typed")).is_err());
+    assert!(connect(&server, "admin", Some("s3cret-configured")).is_ok());
+
+    server.wait_for_log("Authentication failed for user", 1);
+    assert_no_password_in_log(&server);
+
+    let server = TestServer::start_mysql_with_yaml_and_args(YAML, &["--log-level", "debug"]);
+
+    for password in ["s3cret-typed", "s3cret-configured"] {
+        let connected = server.mysql_client("admin", password, Some("shop")).is_ok();
+        assert_eq!(connected, password == "s3cret-configured");
+    }
+
+    assert_eq!(mysql_clear_text_login(&server, "s3cret-typed"), 0xff);
+    assert_eq!(mysql_clear_text_login(&server, "s3cret-configured"), 0x00);
+
+    server.wait_for_log("Password mismatch", 1);
+    server.wait_for_log("Checking clear text password", 2);
+    assert_no_password_in_log(&server);
+}

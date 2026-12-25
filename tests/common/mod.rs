@@ -105,7 +105,14 @@ fn start_server_in(
     extra_args: &[&str],
 ) -> (Child, u16, ServerLog) {
     let (cmd, args) = get_yamlbase_command();
-    let mut process = Command::new(cmd)
+    let mut command = Command::new(cmd);
+    // RUST_LOG takes precedence over --log-level.
+    if extra_args.contains(&"--log-level") {
+        command.env_remove("RUST_LOG");
+    } else {
+        command.env("RUST_LOG", "info");
+    }
+    let mut process = command
         .current_dir(dir)
         .args(args)
         .args([
@@ -119,7 +126,6 @@ fn start_server_in(
             "0",
         ])
         .args(extra_args)
-        .env("RUST_LOG", "info")
         .env("NO_COLOR", "1")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

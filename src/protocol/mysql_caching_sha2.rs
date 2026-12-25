@@ -192,12 +192,8 @@ impl CachingSha2Auth {
         let mut payload = vec![0u8; len];
         stream.read_exact(&mut payload).await?;
 
-        debug!(
-            "Read caching_sha2 packet: len={}, seq={}, first_bytes={:?}",
-            len,
-            header[3],
-            &payload[..std::cmp::min(20, payload.len())]
-        );
+        // The payload can be a password, so only its size is logged.
+        debug!("Read caching_sha2 packet: len={}, seq={}", len, header[3]);
 
         Ok(payload)
     }
