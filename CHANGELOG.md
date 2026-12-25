@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2](https://github.com/rvben/yamlbase/compare/v0.8.1...v0.8.2) - 2026-12-25
+
 ### Changed
 
 - **yaml**: a row that leaves out a nullable column with a `DEFAULT` gets that default instead of NULL
@@ -16,6 +18,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **postgres**: booleans in text format are sent as `t` and `f`
 - **postgres**: parameters of prepared statements have the type of the column they are used with, so a client that checks types may need a cast, for example to pass a floating-point value for a `DECIMAL` column
 - **library**: a handle from `Storage::database()` keeps the database it was taken from and does not follow a later reload
+
+### Fixed
+
+- **mysql**: show keys, defaults and exact types of a table ([611cc9f](https://github.com/rvben/yamlbase/commit/611cc9ff7d7d814d4c1de8afacd522c8b6122a18))
+- **postgres**: answer catalog queries from the served schema ([0cb3f03](https://github.com/rvben/yamlbase/commit/0cb3f037f0ebe4c6d14b105bc31dccd82edae34b))
+- **yaml**: apply column defaults to rows that leave a column out ([ad98e53](https://github.com/rvben/yamlbase/commit/ad98e531a05e326270f40630eb3c2646e6e67d5c))
+- **sql**: compare values by type and treat NULL as unknown ([1c210b4](https://github.com/rvben/yamlbase/commit/1c210b4e049e079d52ddcb9611ed46c75d1028fa))
+- **hot-reload**: stop HotReloadManager from ignoring quick changes ([57eb769](https://github.com/rvben/yamlbase/commit/57eb769372e0d4f9b7eb404fe2fdfa704c8a183a))
+- **server**: replace the database without waiting for running queries ([4f361e9](https://github.com/rvben/yamlbase/commit/4f361e97ec84b94a0ebde36df223ca4d9a1af7d6))
+- **yaml**: read a quoted DEFAULT up to its closing quote ([866d080](https://github.com/rvben/yamlbase/commit/866d080b7eba59e2ab21ffb0543ce9c8690d6ce1))
+- **server**: make --hot-reload reload the database file ([ef1c392](https://github.com/rvben/yamlbase/commit/ef1c392cab5228a9c132d5acbda907596aef382f))
+- **yaml**: reject malformed REFERENCES clauses instead of panicking ([13a2cad](https://github.com/rvben/yamlbase/commit/13a2cad6066ad5e4bd5a6eab59be120bbc2e4187))
+
+### Performance
+
+- **ci**: reuse the Windows PostgreSQL client and drop the unused MySQL install ([3b0a572](https://github.com/rvben/yamlbase/commit/3b0a572bb0111bce895f17a4c54709d2bcceed00))
 
 ## [0.8.1](https://github.com/rvben/yamlbase/compare/v0.8.0...v0.8.1) - 2026-12-09
 
