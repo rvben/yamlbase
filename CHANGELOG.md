@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **yaml**: a row that leaves out a nullable column with a `DEFAULT` gets that default instead of NULL
+- **sql**: a comparison with NULL, such as `name = NULL` or `name != 'x'` where the name is NULL, selects no rows, and quoted literals are compared as the type of the column
+- **postgres**: a catalog query that cannot be answered returns an error instead of unrelated rows
+- **postgres**: an unqualified catalog name such as `pg_class` refers to the catalog, also when a table in the database file has that name
+- **postgres**: booleans in text format are sent as `t` and `f`
+- **postgres**: parameters of prepared statements have the type of the column they are used with, so a client that checks types may need a cast, for example to pass a floating-point value for a `DECIMAL` column
+- **library**: a handle from `Storage::database()` keeps the database it was taken from and does not follow a later reload
+
 ## [0.8.1](https://github.com/rvben/yamlbase/compare/v0.8.0...v0.8.1) - 2026-12-09
 
 ### Fixed
