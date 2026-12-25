@@ -18,6 +18,14 @@ use crate::sql::executor::QueryResult;
 use crate::yaml::schema::SqlType;
 use sqlparser::ast::Statement;
 
+/// Request codes that a client sends in place of a protocol version.
+const SSL_REQUEST: u32 = 80877103;
+const GSSENC_REQUEST: u32 = 80877104;
+
+/// Longest startup packet and password message that are read, as in PostgreSQL.
+const MAX_STARTUP_LENGTH: usize = 10_000;
+const MAX_PASSWORD_LENGTH: usize = 65_535;
+
 pub struct PostgresProtocol {
     config: Arc<Config>,
     executor: QueryExecutor,
@@ -218,101 +226,98 @@ impl PostgresProtocol {
         buffer: &mut BytesMut,
         state: &mut ConnectionState,
     ) -> crate::Result<()> {
-        // Read startup packet
-        stream.read_buf(buffer).await?;
-
-        if buffer.len() < 8 {
-            return Err(YamlBaseError::Protocol(
-                "Invalid startup packet".to_string(),
-            ));
-        }
-
-        let mut length = u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as usize;
-        let version = u32::from_be_bytes([buffer[4], buffer[5], buffer[6], buffer[7]]);
-
-        // Check for SSL request
-        if version == 80877103 {
-            // SSL request - we don't support it
-            stream.write_all(b"N").await?;
-            buffer.clear();
-            stream.read_buf(buffer).await?;
-
-            // Re-read the actual startup message
-            length = u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as usize;
-        }
-
-        // Parse startup parameters
-        let mut pos = 8;
-        while pos < length - 1 {
-            let key_start = pos;
-            while pos < buffer.len() && buffer[pos] != 0 {
-                pos += 1;
+        let startup = loop {
+            Self::read_at_least(stream, buffer, 4).await?;
+            let length = u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as usize;
+            if !(8..=MAX_STARTUP_LENGTH).contains(&length) {
+                return Err(YamlBaseError::Protocol(
+                    "Invalid startup packet".to_string(),
+                ));
             }
-            let key = std::str::from_utf8(&buffer[key_start..pos])
-                .map_err(|_| YamlBaseError::Protocol("Invalid UTF-8 in startup".to_string()))?
-                .to_string();
-            pos += 1;
+            Self::read_at_least(stream, buffer, length).await?;
+            let packet = buffer.split_to(length);
 
-            let val_start = pos;
-            while pos < buffer.len() && buffer[pos] != 0 {
-                pos += 1;
+            match u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]) {
+                // Encryption is not supported. After this answer the client
+                // continues without it on the same connection.
+                SSL_REQUEST | GSSENC_REQUEST => stream.write_all(b"N").await?,
+                _ => break packet,
             }
-            let val = std::str::from_utf8(&buffer[val_start..pos])
-                .map_err(|_| YamlBaseError::Protocol("Invalid UTF-8 in startup".to_string()))?
-                .to_string();
-            pos += 1;
+        };
+
+        // Parse startup parameters: key and value strings that end in NUL, up to
+        // an empty key.
+        let mut strings = startup[8..].split(|&byte| byte == 0);
+        while let (Some(key), Some(value)) = (strings.next(), strings.next()) {
+            if key.is_empty() {
+                break;
+            }
+            let [key, value] = [key, value].map(|bytes| {
+                std::str::from_utf8(bytes)
+                    .map(str::to_string)
+                    .map_err(|_| YamlBaseError::Protocol("Invalid UTF-8 in startup".to_string()))
+            });
+            let (key, value) = (key?, value?);
 
             match key.as_str() {
-                "user" => state.username = Some(val.clone()),
-                "database" => state.database = Some(val.clone()),
+                "user" => state.username = Some(value.clone()),
+                "database" => state.database = Some(value.clone()),
                 _ => {}
             }
-            state.parameters.insert(key, val);
+            state.parameters.insert(key, value);
         }
 
-        // Send authentication request
-        self.send_auth_request(stream).await?;
+        // Without a password request, a client that has no password can connect.
+        if !self.config.allow_anonymous {
+            self.send_auth_request(stream).await?;
+            let password = self.read_password(stream, buffer).await?;
 
-        // Read authentication response
-        buffer.clear();
-        stream.read_buf(buffer).await?;
-
-        if buffer.len() >= 5 && buffer[0] == b'p' {
-            // Password message
-            let msg_len = u32::from_be_bytes([buffer[1], buffer[2], buffer[3], buffer[4]]) as usize;
-            let password = self.parse_password_message(&buffer[5..5 + msg_len - 4])?;
-
-            // Verify credentials
-            debug!(
-                "Auth check - Expected: {}:{}, Got: {:?}:{}, Allow anonymous: {}",
-                self.config.username,
-                self.config.password,
-                state.username,
-                password,
-                self.config.allow_anonymous
-            );
-
-            if self.config.allow_anonymous
-                || (state.username.as_deref() == Some(&self.config.username)
-                    && password == self.config.password)
+            if state.username.as_deref() != Some(&self.config.username)
+                || password != self.config.password
             {
-                state.authenticated = true;
-                self.send_auth_ok(stream, state).await?;
-
-                // Clear the buffer after processing password message
-                buffer.advance(1 + msg_len);
-            } else {
+                debug!("Authentication failed for user {:?}", state.username);
                 self.send_error(stream, "28P01", "Authentication failed")
                     .await?;
                 return Err(YamlBaseError::Protocol("Authentication failed".to_string()));
             }
-        } else {
+        }
+
+        state.authenticated = true;
+        self.send_auth_ok(stream, state).await
+    }
+
+    /// Read until the buffer holds at least `length` bytes.
+    async fn read_at_least(
+        stream: &mut TcpStream,
+        buffer: &mut BytesMut,
+        length: usize,
+    ) -> crate::Result<()> {
+        while buffer.len() < length {
+            if stream.read_buf(buffer).await? == 0 {
+                return Err(YamlBaseError::Protocol(
+                    "Connection closed during startup".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Read a password message and remove it from the buffer.
+    async fn read_password(
+        &self,
+        stream: &mut TcpStream,
+        buffer: &mut BytesMut,
+    ) -> crate::Result<String> {
+        Self::read_at_least(stream, buffer, 5).await?;
+        let length = u32::from_be_bytes([buffer[1], buffer[2], buffer[3], buffer[4]]) as usize;
+        if buffer[0] != b'p' || !(4..=MAX_PASSWORD_LENGTH).contains(&length) {
             return Err(YamlBaseError::Protocol(
                 "Expected password message".to_string(),
             ));
         }
-
-        Ok(())
+        Self::read_at_least(stream, buffer, 1 + length).await?;
+        let message = buffer.split_to(1 + length);
+        self.parse_password_message(&message[5..])
     }
 
     async fn send_auth_request(&self, stream: &mut TcpStream) -> crate::Result<()> {
