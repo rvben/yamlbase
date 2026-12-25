@@ -16,7 +16,7 @@ jobs:
     with:
       langs: rust
       paths: Cargo.toml
-      allowed-paths: Cargo.toml Cargo.lock
+      allowed-paths: Cargo.toml Cargo.lock fuzz/Cargo.lock
       publish: true
       validation-command: make ci
       auto-merge: true

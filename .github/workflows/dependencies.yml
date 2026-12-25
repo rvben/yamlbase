@@ -17,7 +17,7 @@ jobs:
     with:
       langs: rust
       paths: Cargo.toml
-      allowed-paths: Cargo.toml Cargo.lock
+      allowed-paths: Cargo.toml Cargo.lock fuzz/Cargo.lock
       lock: true
       max-bump: minor
       validation-command: make ci
