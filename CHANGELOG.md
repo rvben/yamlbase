@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.3](https://github.com/rvben/yamlbase/compare/v0.8.2...v0.8.3) - 2026-12-25
+
+### Fixed
+
+- **mysql**: keep passwords out of the debug log ([5174df0](https://github.com/rvben/yamlbase/commit/5174df06b71b79c1fae152c9bc2a252ae15a4e1a))
+- **postgres**: let clients without a password connect with --allow-anonymous ([2254297](https://github.com/rvben/yamlbase/commit/225429778551f971a1dbf981d600eeaff1e13717))
+- **postgres**: keep passwords out of the debug log ([2254297](https://github.com/rvben/yamlbase/commit/225429778551f971a1dbf981d600eeaff1e13717))
+
 ## [0.8.2](https://github.com/rvben/yamlbase/compare/v0.8.1...v0.8.2) - 2026-12-25
 
 ### Changed
