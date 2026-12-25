@@ -148,7 +148,15 @@ impl QueryExecutor {
         }
     }
 
+    /// Runs a statement on the version of the database being served now, even
+    /// if it is replaced before the statement is finished.
     pub async fn execute(&self, statement: &Statement) -> crate::Result<QueryResult> {
+        self.with_storage(Arc::new(self.storage.snapshot()))
+            .execute_on_snapshot(statement)
+            .await
+    }
+
+    async fn execute_on_snapshot(&self, statement: &Statement) -> crate::Result<QueryResult> {
         // Wrap execution with timeout to handle client-reported timeout issues
         let execution_future = async {
             match statement {

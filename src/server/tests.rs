@@ -120,13 +120,14 @@ async fn test_an_edit_made_during_startup_is_loaded() {
 
     // The file has been read once the server exists, but nothing is running yet.
     let server = Server::new(config).await.unwrap();
-    let database = server.storage.database();
-    assert!(database.read().await.get_table("before").is_some());
+    let storage = server.storage.clone();
+    let has_table = async |name: &str| storage.database().read().await.get_table(name).is_some();
+    assert!(has_table("before").await);
     std::fs::write(&file, yaml("edited_table")).unwrap();
     let running = tokio::spawn(server.run());
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while database.read().await.get_table("edited_table").is_none() {
+    while !has_table("edited_table").await {
         assert!(
             std::time::Instant::now() < deadline && !running.is_finished(),
             "the edit was not loaded"
