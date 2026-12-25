@@ -7,13 +7,15 @@ use tracing::{debug, info, warn};
 
 use crate::YamlBaseError;
 use crate::config::Config;
+use crate::database::constraints::{Constraint, ConstraintKind};
 use crate::database::{Storage, Value};
 use crate::protocol::mysql_binary::{BinaryContext, MySqlBinaryProtocol};
 use crate::protocol::mysql_caching_sha2::{CACHING_SHA2_PLUGIN_NAME, CachingSha2Auth};
 use crate::protocol::mysql_errors::mysql_error_for;
-use crate::protocol::mysql_information_schema::MySqlInformationSchema;
+use crate::protocol::mysql_information_schema::{MySqlInformationSchema, column_key};
 use crate::protocol::mysql_system::MySqlSystemVariables;
 use crate::sql::{QueryExecutor, SqlDialect, mysql_scalar, parse_sql_with_dialect};
+use crate::yaml::schema::SqlType;
 
 // MySQL Protocol Constants
 const PROTOCOL_VERSION: u8 = 10;
@@ -631,7 +633,7 @@ impl MySqlProtocol {
             // Catalog tables this server does not model answer with no rows.
             let empty = crate::sql::executor::QueryResult {
                 columns: vec!["result".to_string()],
-                column_types: vec![crate::yaml::schema::SqlType::Text],
+                column_types: vec![SqlType::Text],
                 rows: Vec::new(),
             };
             return self.send_query_result(stream, state, &empty).await;
@@ -965,10 +967,7 @@ impl MySqlProtocol {
                 ),
                 "Table_type".to_string(),
             ],
-            column_types: vec![
-                crate::yaml::schema::SqlType::Text,
-                crate::yaml::schema::SqlType::Text,
-            ],
+            column_types: vec![SqlType::Text, SqlType::Text],
             rows,
         };
 
@@ -997,7 +996,7 @@ impl MySqlProtocol {
 
         let result = crate::sql::executor::QueryResult {
             columns: vec![format!("Tables_in_{}", db_name)],
-            column_types: vec![crate::yaml::schema::SqlType::Text],
+            column_types: vec![SqlType::Text],
             rows,
         };
 
@@ -1035,53 +1034,39 @@ impl MySqlProtocol {
         let db = storage.database();
         let db_guard = db.read().await;
 
-        if let Some(table) = db_guard.tables.get(table_name) {
-            let mut create_sql = format!("CREATE TABLE `{}` (\n", table_name);
+        if let Some(table) = db_guard.get_table(table_name) {
+            let mut create_sql = format!("CREATE TABLE {} (\n", quote_name(&table.name));
 
             for (i, column) in table.columns.iter().enumerate() {
                 if i > 0 {
                     create_sql.push_str(",\n");
                 }
 
-                let mysql_type = match &column.sql_type {
-                    crate::yaml::schema::SqlType::Integer => "int(11)",
-                    crate::yaml::schema::SqlType::BigInt => "bigint(20)",
-                    crate::yaml::schema::SqlType::Boolean => "tinyint(1)",
-                    crate::yaml::schema::SqlType::Float => "float",
-                    crate::yaml::schema::SqlType::Double => "double",
-                    crate::yaml::schema::SqlType::Decimal(_, _) => "decimal(10,2)",
-                    crate::yaml::schema::SqlType::Date => "date",
-                    crate::yaml::schema::SqlType::Time => "time",
-                    crate::yaml::schema::SqlType::Timestamp => "timestamp",
-                    crate::yaml::schema::SqlType::Text => "text",
-                    crate::yaml::schema::SqlType::Varchar(len) => &format!("varchar({})", len),
-                    crate::yaml::schema::SqlType::Char(len) => &format!("char({})", len),
-                    crate::yaml::schema::SqlType::Json => "json",
-                    crate::yaml::schema::SqlType::Uuid => "char(36)",
-                };
-
                 create_sql.push_str(&format!(
-                    "  `{}` {} {}",
-                    column.name,
-                    mysql_type,
-                    if column.nullable {
-                        "DEFAULT NULL"
-                    } else {
-                        "NOT NULL"
-                    }
+                    "  {} {}",
+                    quote_name(&column.name),
+                    show_type(&column.sql_type)
                 ));
+                if !column.nullable {
+                    create_sql.push_str(" NOT NULL");
+                }
+                if let Some(default) = column.mysql_default_clause() {
+                    create_sql.push_str(&format!(" {default}"));
+                }
+            }
+            for constraint in db_guard.constraints() {
+                if constraint.table == table.name {
+                    create_sql.push_str(&format!(",\n  {}", show_key(&constraint)));
+                }
             }
 
             create_sql.push_str("\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
             let result = crate::sql::executor::QueryResult {
                 columns: vec!["Table".to_string(), "Create Table".to_string()],
-                column_types: vec![
-                    crate::yaml::schema::SqlType::Text,
-                    crate::yaml::schema::SqlType::Text,
-                ],
+                column_types: vec![SqlType::Text, SqlType::Text],
                 rows: vec![vec![
-                    Value::Text(table_name.to_string()),
+                    Value::Text(table.name.clone()),
                     Value::Text(create_sql),
                 ]],
             };
@@ -1116,7 +1101,7 @@ impl MySqlProtocol {
 
         let result = crate::sql::executor::QueryResult {
             columns: vec!["Database".to_string()],
-            column_types: vec![crate::yaml::schema::SqlType::Text],
+            column_types: vec![SqlType::Text],
             rows: vec![
                 vec![Value::Text("information_schema".to_string())],
                 vec![Value::Text(db_name)],
@@ -1155,33 +1140,16 @@ impl MySqlProtocol {
         let db = storage.database();
         let db_guard = db.read().await;
 
-        if let Some(table) = db_guard.tables.get(table_name) {
+        if let Some(table) = db_guard.get_table(table_name) {
             let mut rows = Vec::new();
 
             for column in &table.columns {
-                let mysql_type = match &column.sql_type {
-                    crate::yaml::schema::SqlType::Integer => "int(11)",
-                    crate::yaml::schema::SqlType::BigInt => "bigint(20)",
-                    crate::yaml::schema::SqlType::Boolean => "tinyint(1)",
-                    crate::yaml::schema::SqlType::Float => "float",
-                    crate::yaml::schema::SqlType::Double => "double",
-                    crate::yaml::schema::SqlType::Decimal(_, _) => "decimal(10,2)",
-                    crate::yaml::schema::SqlType::Date => "date",
-                    crate::yaml::schema::SqlType::Time => "time",
-                    crate::yaml::schema::SqlType::Timestamp => "timestamp",
-                    crate::yaml::schema::SqlType::Text => "text",
-                    crate::yaml::schema::SqlType::Varchar(len) => &format!("varchar({})", len),
-                    crate::yaml::schema::SqlType::Char(len) => &format!("char({})", len),
-                    crate::yaml::schema::SqlType::Json => "json",
-                    crate::yaml::schema::SqlType::Uuid => "char(36)",
-                };
-
                 rows.push(vec![
                     Value::Text(column.name.clone()),
-                    Value::Text(mysql_type.to_string()),
+                    Value::Text(show_type(&column.sql_type)),
                     Value::Text(if column.nullable { "YES" } else { "NO" }.to_string()),
-                    Value::Text("".to_string()), // Key
-                    Value::Text(if column.nullable { "NULL" } else { "" }.to_string()), // Default
+                    Value::Text(column_key(&db_guard, column).to_string()),
+                    column.mysql_default().map_or(Value::Null, Value::Text),
                     Value::Text("".to_string()), // Extra
                 ]);
             }
@@ -1196,12 +1164,12 @@ impl MySqlProtocol {
                     "Extra".to_string(),
                 ],
                 column_types: vec![
-                    crate::yaml::schema::SqlType::Text,
-                    crate::yaml::schema::SqlType::Text,
-                    crate::yaml::schema::SqlType::Text,
-                    crate::yaml::schema::SqlType::Text,
-                    crate::yaml::schema::SqlType::Text,
-                    crate::yaml::schema::SqlType::Text,
+                    SqlType::Text,
+                    SqlType::Text,
+                    SqlType::Text,
+                    SqlType::Text,
+                    SqlType::Text,
+                    SqlType::Text,
                 ],
                 rows,
             };
@@ -1246,7 +1214,7 @@ impl MySqlProtocol {
                 "Comment".to_string(),
                 "Index_comment".to_string(),
             ],
-            column_types: vec![crate::yaml::schema::SqlType::Text; 13],
+            column_types: vec![SqlType::Text; 13],
             rows: Vec::new(),
         };
 
@@ -1277,10 +1245,7 @@ impl MySqlProtocol {
 
         let result = crate::sql::executor::QueryResult {
             columns: vec!["Variable_name".to_string(), "Value".to_string()],
-            column_types: vec![
-                crate::yaml::schema::SqlType::Text,
-                crate::yaml::schema::SqlType::Text,
-            ],
+            column_types: vec![SqlType::Text, SqlType::Text],
             rows,
         };
 
@@ -1324,7 +1289,7 @@ impl MySqlProtocol {
                 "XA".to_string(),
                 "Savepoints".to_string(),
             ],
-            column_types: vec![crate::yaml::schema::SqlType::Text; 6],
+            column_types: vec![SqlType::Text; 6],
             rows,
         };
 
@@ -1366,7 +1331,7 @@ impl MySqlProtocol {
                 "Compiled".to_string(),
                 "Sortlen".to_string(),
             ],
-            column_types: vec![crate::yaml::schema::SqlType::Text; 6],
+            column_types: vec![SqlType::Text; 6],
             rows,
         };
 
@@ -1402,7 +1367,7 @@ impl MySqlProtocol {
                 "Default collation".to_string(),
                 "Maxlen".to_string(),
             ],
-            column_types: vec![crate::yaml::schema::SqlType::Text; 4],
+            column_types: vec![SqlType::Text; 4],
             rows,
         };
 
@@ -1473,7 +1438,7 @@ impl MySqlProtocol {
         let database = self.executor.database_name();
         let result = crate::sql::executor::QueryResult {
             columns: vec![format!("Grants for {user}@%")],
-            column_types: vec![crate::yaml::schema::SqlType::Text],
+            column_types: vec![SqlType::Text],
             rows: vec![vec![Value::Text(format!(
                 "GRANT SELECT ON `{database}`.* TO '{user}'@'%'"
             ))]],
@@ -2034,6 +1999,50 @@ fn put_lenenc_int(buf: &mut BytesMut, value: u64) {
         buf.put_u8(0xfe);
         buf.put_u64_le(value);
     }
+}
+
+/// A column type as `SHOW CREATE TABLE` and `SHOW COLUMNS` write it.
+fn show_type(sql_type: &SqlType) -> String {
+    match sql_type {
+        SqlType::Integer => "int(11)".to_string(),
+        SqlType::BigInt => "bigint(20)".to_string(),
+        SqlType::Boolean => "tinyint(1)".to_string(),
+        SqlType::Float => "float".to_string(),
+        SqlType::Double => "double".to_string(),
+        SqlType::Decimal(precision, scale) => format!("decimal({precision},{scale})"),
+        SqlType::Date => "date".to_string(),
+        SqlType::Time => "time".to_string(),
+        SqlType::Timestamp => "timestamp".to_string(),
+        SqlType::Text => "text".to_string(),
+        SqlType::Varchar(length) => format!("varchar({length})"),
+        SqlType::Char(length) => format!("char({length})"),
+        SqlType::Json => "json".to_string(),
+        SqlType::Uuid => "char(36)".to_string(),
+    }
+}
+
+/// A key as a line of `SHOW CREATE TABLE`, with the names that
+/// `information_schema` gives to keys.
+fn show_key(constraint: &Constraint) -> String {
+    let columns: Vec<String> = constraint.columns.iter().map(|c| quote_name(c)).collect();
+    let columns = columns.join(",");
+    match &constraint.kind {
+        ConstraintKind::PrimaryKey => format!("PRIMARY KEY ({columns})"),
+        ConstraintKind::Unique => format!("UNIQUE KEY {columns} ({columns})"),
+        ConstraintKind::ForeignKey { table, column, .. } => format!(
+            "CONSTRAINT {} FOREIGN KEY ({columns}) REFERENCES {} ({})",
+            quote_name(&format!(
+                "fk_{}_{}",
+                constraint.table, constraint.columns[0]
+            )),
+            quote_name(table),
+            quote_name(column)
+        ),
+    }
+}
+
+fn quote_name(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
 }
 
 #[cfg(test)]

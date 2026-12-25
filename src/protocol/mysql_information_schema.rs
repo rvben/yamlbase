@@ -180,7 +180,7 @@ impl MySqlInformationSchema {
             ]);
 
             for (pos, col) in table.columns.iter().enumerate() {
-                columns.push(column_row(schema, name, pos, col));
+                columns.push(column_row(database, schema, name, pos, col));
             }
 
             // Index-backed keys in MySQL's order: the primary key, then unique keys.
@@ -242,7 +242,7 @@ impl MySqlInformationSchema {
             }
 
             for col in &table.columns {
-                if let Some((ref_table, ref_column)) = &col.references {
+                if let Some((_, ref_table, ref_column)) = database.referenced_column(col) {
                     let key_name = format!("fk_{}_{}", name, col.name);
                     constraints.push(vec![
                         text("def"),
@@ -264,8 +264,8 @@ impl MySqlInformationSchema {
                         Value::Integer(1),
                         Value::Integer(1),
                         text(schema),
-                        text(ref_table),
-                        text(ref_column),
+                        text(&ref_table.name),
+                        text(&ref_table.columns[ref_column].name),
                     ]);
                 }
             }
@@ -398,7 +398,7 @@ fn catalog_table(name: &str, layout: Layout, rows: Vec<Vec<Value>>) -> crate::Re
     Ok(table)
 }
 
-fn column_row(schema: &str, table: &str, pos: usize, col: &Column) -> Vec<Value> {
+fn column_row(db: &Database, schema: &str, table: &str, pos: usize, col: &Column) -> Vec<Value> {
     let text = |s: &str| Value::Text(s.to_string());
     let int_or_null = |v: Option<i64>| v.map_or(Value::Null, Value::Integer);
     let (data_type, column_type, char_max_len, numeric_precision, numeric_scale) =
@@ -413,7 +413,7 @@ fn column_row(schema: &str, table: &str, pos: usize, col: &Column) -> Vec<Value>
         text(table),
         text(&col.name),
         Value::Integer(pos as i64 + 1),
-        col.default.as_deref().map_or(Value::Null, text),
+        col.mysql_default().map_or(Value::Null, Value::Text),
         text(if col.nullable { "YES" } else { "NO" }),
         text(data_type),
         int_or_null(char_max_len),
@@ -432,19 +432,26 @@ fn column_row(schema: &str, table: &str, pos: usize, col: &Column) -> Vec<Value>
             Value::Null
         },
         Value::Text(column_type),
-        text(if col.primary_key {
-            "PRI"
-        } else if col.unique {
-            "UNI"
-        } else {
-            ""
-        }),
+        text(column_key(db, col)),
         text(""),
         text("select,insert,update,references"),
         text(""),
         text(""),
         Value::Null,
     ]
+}
+
+/// How MySQL marks a column that is, or is part of, a key.
+pub(super) fn column_key(db: &Database, column: &Column) -> &'static str {
+    if column.primary_key {
+        "PRI"
+    } else if column.unique {
+        "UNI"
+    } else if db.referenced_column(column).is_some() {
+        "MUL"
+    } else {
+        ""
+    }
 }
 
 /// DATA_TYPE, COLUMN_TYPE, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION and NUMERIC_SCALE.

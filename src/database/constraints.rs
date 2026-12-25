@@ -141,6 +141,40 @@ impl Column {
         Some(format!("{}::{sql_type}", quote_text(&text)))
     }
 
+    /// The default as MySQL shows it in `COLUMN_DEFAULT`: the bare value.
+    pub(crate) fn mysql_default(&self) -> Option<String> {
+        let written = self.default.as_deref()?;
+        let value = match DefaultExpr::parse(written) {
+            DefaultExpr::Null => return None,
+            DefaultExpr::Text(text) => text,
+            _ => written.to_string(),
+        };
+        if self.sql_type == SqlType::Boolean {
+            match value.to_lowercase().as_str() {
+                "true" | "t" => return Some("1".to_string()),
+                "false" | "f" => return Some("0".to_string()),
+                _ => {}
+            }
+        }
+        Some(value)
+    }
+
+    /// The `DEFAULT` clause of MySQL's `SHOW CREATE TABLE`.
+    pub(crate) fn mysql_default_clause(&self) -> Option<String> {
+        let Some(value) = self.mysql_default() else {
+            return self.nullable.then(|| "DEFAULT NULL".to_string());
+        };
+        let is_expression = matches!(
+            self.default.as_deref().map(DefaultExpr::parse),
+            Some(DefaultExpr::CurrentTime(..) | DefaultExpr::Unsupported)
+        );
+        Some(if is_expression {
+            format!("DEFAULT {value}")
+        } else {
+            format!("DEFAULT {}", quote_text(&value))
+        })
+    }
+
     fn is_text(&self) -> bool {
         matches!(
             self.sql_type,
