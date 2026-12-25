@@ -1,11 +1,11 @@
-use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::{RwLock, mpsc};
-use tracing::{debug, error, info};
+use tokio::sync::RwLock;
+use tokio::task::JoinHandle;
+use tracing::{error, info};
 
 use crate::database::Database;
+use crate::yaml::FileWatcher;
 use crate::yaml::parser::parse_yaml_database;
 use crate::yaml::schema::AuthConfig;
 
@@ -14,8 +14,7 @@ pub struct HotReloadManager {
     yaml_path: PathBuf,
     database: Arc<RwLock<Database>>,
     auth_config: Arc<RwLock<Option<AuthConfig>>>,
-    watcher: Option<RecommendedWatcher>,
-    shutdown_tx: Option<mpsc::Sender<()>>,
+    reload_task: Option<JoinHandle<()>>,
 }
 
 impl HotReloadManager {
@@ -29,115 +28,34 @@ impl HotReloadManager {
             yaml_path,
             database,
             auth_config,
-            watcher: None,
-            shutdown_tx: None,
+            reload_task: None,
         }
     }
 
     /// Start watching for file changes
     pub async fn start_watching(&mut self) -> crate::Result<()> {
-        info!(
-            "Starting hot reload watcher for: {}",
-            self.yaml_path.display()
-        );
+        self.stop_watching().await;
 
-        let (tx, mut rx) = mpsc::channel(100);
-        let (shutdown_tx, mut shutdown_rx) = mpsc::channel(1);
-
-        self.shutdown_tx = Some(shutdown_tx);
-
-        // Clone for the async task
         let yaml_path = self.yaml_path.clone();
         let database = Arc::clone(&self.database);
         let auth_config = Arc::clone(&self.auth_config);
 
-        // Create watcher with debouncing
-        let mut watcher = RecommendedWatcher::new(
-            move |res: Result<Event, notify::Error>| {
-                match res {
-                    Ok(event) => {
-                        // Only react to modify and create events
-                        if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
-                            let _ = tx.blocking_send(event);
-                        }
-                    }
-                    Err(e) => error!("Watch error: {:?}", e),
-                }
-            },
-            Config::default()
-                .with_poll_interval(Duration::from_secs(1))
-                .with_compare_contents(true),
-        )
-        .map_err(|e| {
-            crate::YamlBaseError::Io(std::io::Error::other(format!(
-                "Failed to create file watcher: {}",
-                e
-            )))
-        })?;
-
-        // Watch the parent directory to catch file replacements
-        let watch_path = self.yaml_path.parent().unwrap_or(Path::new("."));
+        let (watcher, mut changes) = FileWatcher::new(yaml_path.clone());
         watcher
-            .watch(watch_path, RecursiveMode::NonRecursive)
-            .map_err(|e| {
-                crate::YamlBaseError::Io(std::io::Error::other(format!(
-                    "Failed to watch path: {}",
-                    e
-                )))
-            })?;
+            .start()
+            .map_err(|e| crate::YamlBaseError::Io(std::io::Error::other(e)))?;
 
-        self.watcher = Some(watcher);
-
-        // Spawn the reload task
-        tokio::spawn(async move {
-            let mut last_reload = std::time::Instant::now();
-
-            loop {
-                tokio::select! {
-                    Some(event) = rx.recv() => {
-                        // Check if the event is for our file
-                        let affects_our_file = event.paths.iter().any(|p| {
-                            p.ends_with(&yaml_path) || p == &yaml_path
-                        });
-
-                        if !affects_our_file {
-                            continue;
-                        }
-
-                        // Debounce: ignore events within 500ms of last reload
-                        let now = std::time::Instant::now();
-                        if now.duration_since(last_reload) < Duration::from_millis(500) {
-                            debug!("Ignoring file change event (debouncing)");
-                            continue;
-                        }
-                        last_reload = now;
-
-                        info!("📁 Detected change in YAML file, reloading...");
-
-                        // Wait a bit for file write to complete
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-
-                        match Self::reload_database(&yaml_path, &database, &auth_config).await {
-                            Ok(stats) => {
-                                info!(
-                                    "✅ Hot reload successful! Loaded {} tables with {} total rows",
-                                    stats.table_count, stats.total_rows
-                                );
-                            }
-                            Err(e) => {
-                                error!("❌ Hot reload failed: {}", e);
-                                error!("Database will continue with previous data");
-                            }
-                        }
-                    }
-                    _ = shutdown_rx.recv() => {
-                        info!("Shutting down hot reload watcher");
-                        break;
-                    }
+        self.reload_task = Some(tokio::spawn(async move {
+            while changes.recv().await.is_some() {
+                match Self::reload_database(&yaml_path, &database, &auth_config).await {
+                    Ok(stats) => info!(
+                        "Reloaded {} tables with {} rows",
+                        stats.table_count, stats.total_rows
+                    ),
+                    Err(e) => error!("Reload failed, keeping the previous data: {e}"),
                 }
             }
-        });
-
+        }));
         Ok(())
     }
 
@@ -173,11 +91,19 @@ impl HotReloadManager {
 
     /// Stop watching for file changes
     pub async fn stop_watching(&mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(()).await;
+        if let Some(task) = self.reload_task.take() {
+            // The watcher stops once the task that listens to it is gone.
+            task.abort();
+            info!("Stopped watching for file changes");
         }
-        self.watcher = None;
-        info!("Hot reload watcher stopped");
+    }
+}
+
+impl Drop for HotReloadManager {
+    fn drop(&mut self) {
+        if let Some(task) = &self.reload_task {
+            task.abort();
+        }
     }
 }
 
@@ -298,5 +224,38 @@ tables:
         assert_eq!(db.tables.len(), 1);
         let users_table = db.tables.get("users").unwrap();
         assert_eq!(users_table.rows.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn watching_reloads_every_change_until_stopped() {
+        let yaml = |name: &str| format!("database:\n  name: {name}\ntables: {{}}\n");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.yaml");
+        std::fs::write(&path, yaml("first")).unwrap();
+        let (db, auth) = parse_yaml_database(&path).await.unwrap();
+        let database = Arc::new(RwLock::new(db));
+        let mut manager = HotReloadManager::new(
+            path.clone(),
+            Arc::clone(&database),
+            Arc::new(RwLock::new(auth)),
+        );
+        manager.start_watching().await.unwrap();
+
+        for name in ["second", "the-third"] {
+            std::fs::write(&path, yaml(name)).unwrap();
+            let reloaded = async {
+                while database.read().await.name != name {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(20), reloaded)
+                .await
+                .unwrap_or_else(|_| panic!("{name} was not loaded"));
+        }
+
+        manager.stop_watching().await;
+        std::fs::write(&path, yaml("after-stopping")).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert_eq!(database.read().await.name, "the-third");
     }
 }
