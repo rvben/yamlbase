@@ -1,3 +1,4 @@
+mod catalog_query;
 pub mod catalog_router;
 pub mod connection;
 pub mod mysql;

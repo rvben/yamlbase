@@ -3,6 +3,7 @@
 mod common;
 
 use common::TestServer;
+use postgres::types::Type;
 use postgres::{Client, NoTls};
 
 #[test]
@@ -118,7 +119,10 @@ tables:
 
     // Test various parameter types
     let stmt = client
-        .prepare("SELECT * FROM products WHERE price < $1 AND in_stock = $2")
+        .prepare_typed(
+            "SELECT * FROM products WHERE price < $1 AND in_stock = $2",
+            &[Type::FLOAT8],
+        )
         .expect("Failed to prepare statement");
 
     let rows = client

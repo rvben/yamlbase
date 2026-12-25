@@ -14,6 +14,7 @@ use tracing::{debug, trace};
 
 use crate::YamlBaseError;
 use crate::database::{Column, Database, Storage, Table, Value};
+use crate::protocol::postgres_catalog::FIRST_CONSTRAINT_OID;
 use crate::sql::mysql_scalar;
 
 #[derive(Clone)]
@@ -5237,9 +5238,11 @@ impl QueryExecutor {
                 }
             }
             "PG_GET_EXPR" => {
-                // pg_get_expr(adbin, adrelid) - returns expression as text
-                // For now, return NULL as we don't have default expressions
-                Ok(Value::Null)
+                // pg_get_expr(adbin, adrelid) - expressions are stored as the
+                // text they are shown as
+                let args =
+                    function_argument_values(func, |expr| self.evaluate_constant_expr(expr))?;
+                Ok(args.into_iter().next().unwrap_or(Value::Null))
             }
             "JSON_BUILD_OBJECT" => {
                 // json_build_object(key1, val1, key2, val2, ...) - builds JSON object
@@ -5247,40 +5250,22 @@ impl QueryExecutor {
                 Ok(Value::Null)
             }
             "PG_GET_CONSTRAINTDEF" => {
-                // pg_get_constraintdef(oid, pretty_bool) - returns constraint definition
-                // For foreign keys, returns something like:
-                // "FOREIGN KEY (user_id) REFERENCES users(id)"
-                if let FunctionArguments::List(args) = &func.args {
-                    if !args.args.is_empty() {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(oid_expr)) = &args.args[0]
-                        {
-                            let oid_val = self.evaluate_constant_expr(oid_expr)?;
-                            if let Value::Integer(oid) = oid_val {
-                                // Return a mock constraint definition based on OID
-                                // In a real implementation, we'd look up the actual constraint
-                                let def = match oid {
-                                    20000 => "PRIMARY KEY (id)",
-                                    20001 => "FOREIGN KEY (user_id) REFERENCES users(id)",
-                                    20002 => "PRIMARY KEY (id)",
-                                    20003 => "FOREIGN KEY (order_id) REFERENCES orders(id)",
-                                    20004 => "FOREIGN KEY (product_id) REFERENCES products(id)",
-                                    20005 => "PRIMARY KEY (id)",
-                                    20006 => "PRIMARY KEY (id)",
-                                    _ => "CHECK (true)", // Default for unknown constraints
-                                };
-                                Ok(Value::Text(def.to_string()))
-                            } else {
-                                Ok(Value::Null)
-                            }
-                        } else {
-                            Ok(Value::Null)
-                        }
-                    } else {
-                        Ok(Value::Null)
-                    }
-                } else {
-                    Ok(Value::Null)
-                }
+                // pg_get_constraintdef(oid [, pretty]) - NULL for an unknown oid
+                let oid = function_argument_values(func, |expr| self.evaluate_constant_expr(expr))?
+                    .into_iter()
+                    .next();
+                let Some(Value::Integer(oid)) = oid else {
+                    return Ok(Value::Null);
+                };
+                let db_arc = self.storage.database();
+                let db = db_arc.try_read().map_err(|_| YamlBaseError::Database {
+                    message: "The database is being changed".to_string(),
+                })?;
+                Ok(oid
+                    .checked_sub(FIRST_CONSTRAINT_OID.into())
+                    .and_then(|index| usize::try_from(index).ok())
+                    .and_then(|index| db.constraints().get(index).map(|c| c.definition()))
+                    .map_or(Value::Null, Value::Text))
             }
             "CURRENT_DATE" | "CURDATE" => {
                 // Return current date as Date value

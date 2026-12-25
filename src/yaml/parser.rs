@@ -171,6 +171,19 @@ pub fn parse_yaml_database_str(content: &str) -> crate::Result<(Database, Option
         database.add_table(table)?;
     }
 
+    for table in database.tables.values() {
+        for column in &table.columns {
+            if let Some((ref_table, ref_column)) = &column.references
+                && database.referenced_column(column).is_none()
+            {
+                warn!(
+                    "Column '{}' of table '{}' references {}({}), which does not exist",
+                    column.name, table.name, ref_table, ref_column
+                );
+            }
+        }
+    }
+
     info!(
         "Successfully parsed database with {} tables",
         database.tables.len()

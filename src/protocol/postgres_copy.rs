@@ -57,7 +57,7 @@ impl PostgresCopyProtocol {
                 match value {
                     Value::Null => row_data.extend_from_slice(b"\\N"),
                     _ => {
-                        let val_str = value.to_string();
+                        let val_str = value.postgres_text();
                         // Escape special characters in text format
                         let escaped = Self::escape_copy_text(&val_str);
                         row_data.extend_from_slice(escaped.as_bytes());
@@ -187,7 +187,7 @@ impl PostgresCopyProtocol {
                         // Empty field for NULL in CSV
                     }
                     _ => {
-                        let val_str = value.to_string();
+                        let val_str = value.postgres_text();
                         let escaped = Self::escape_csv_field(&val_str);
                         row_data.extend_from_slice(escaped.as_bytes());
                     }

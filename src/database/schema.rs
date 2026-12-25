@@ -104,6 +104,18 @@ impl std::hash::Hash for Value {
     }
 }
 
+impl Value {
+    /// The value in PostgreSQL's text format, which writes booleans as `t` and
+    /// `f`. Casting a boolean to text gives `true` and `false` instead.
+    pub(crate) fn postgres_text(&self) -> String {
+        match self {
+            Value::Boolean(true) => "t".to_string(),
+            Value::Boolean(false) => "f".to_string(),
+            value => value.to_string(),
+        }
+    }
+}
+
 impl std::fmt::Display for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

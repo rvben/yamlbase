@@ -6,14 +6,18 @@ use tokio::net::TcpStream;
 use tracing::debug;
 
 use crate::YamlBaseError;
-use crate::database::Value;
+use crate::database::{Database, Table, Value};
 use crate::protocol::catalog_router::CatalogRouter;
+use crate::sql::QueryExecutor;
 use crate::sql::executor::QueryResult;
-use crate::sql::{QueryExecutor, parse_sql};
 use crate::yaml::schema::SqlType;
+use chrono::{NaiveDate, NaiveTime};
+use rust_decimal::Decimal;
 use sqlparser::ast::{
-    Expr, FunctionArg, FunctionArgExpr, FunctionArguments, SelectItem, Statement, Value as SqlValue,
+    BinaryOperator, DataType, Expr, Query, Statement, TableFactor, Value as SqlValue, Visit,
+    Visitor, visit_expressions, visit_expressions_mut,
 };
+use std::ops::ControlFlow;
 
 #[derive(Debug, Clone)]
 pub struct PreparedStatement {
@@ -29,6 +33,17 @@ pub struct Portal {
     pub statement: PreparedStatement,
     pub parameters: Vec<Value>,
     pub result_formats: Vec<u16>,
+}
+
+impl Portal {
+    /// The statement with its parameters filled in, or `None` for an empty query.
+    fn bound_statement(&self) -> crate::Result<Option<Statement>> {
+        let mut statement = self.statement.parsed_statements.first().cloned();
+        if let Some(statement) = &mut statement {
+            substitute_parameters(statement, &self.parameters)?;
+        }
+        Ok(statement)
+    }
 }
 
 pub struct ExtendedProtocol {
@@ -66,7 +81,12 @@ impl Default for ExtendedProtocol {
 }
 
 impl ExtendedProtocol {
-    pub async fn handle_parse(&mut self, stream: &mut TcpStream, data: &[u8]) -> crate::Result<()> {
+    pub async fn handle_parse(
+        &mut self,
+        stream: &mut TcpStream,
+        data: &[u8],
+        executor: &QueryExecutor,
+    ) -> crate::Result<()> {
         debug!("Handling Parse message");
 
         let mut pos = 0;
@@ -101,7 +121,8 @@ impl ExtendedProtocol {
         pos += 2;
 
         // Read parameter types
-        let mut parameter_types = Vec::new();
+        // `None` is a type the client leaves for the server to decide.
+        let mut declared_types = Vec::new();
         for _ in 0..param_count {
             if pos + 4 > data.len() {
                 return Err(YamlBaseError::Protocol(
@@ -109,21 +130,28 @@ impl ExtendedProtocol {
                 ));
             }
             let oid = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
-            parameter_types.push(oid_to_sql_type(oid));
+            declared_types.push((oid != 0).then(|| oid_to_sql_type(oid)));
             pos += 4;
         }
 
         // Parse the SQL
-        let parsed_statements = parse_sql(&query)?;
+        let parsed_statements = CatalogRouter::parse(&query)?;
 
-        // If no parameter types were provided, we need to infer them from the query
-        if parameter_types.is_empty()
-            && !parsed_statements.is_empty()
-            && let Statement::Query(query_ref) = &parsed_statements[0]
-        {
-            let inferred_types = infer_parameter_types(query_ref);
-            debug!("Inferred {} parameters from query", inferred_types.len());
-            parameter_types = inferred_types;
+        let mut parameter_types = match parsed_statements.first() {
+            Some(Statement::Query(query)) => {
+                let database = executor.storage().database();
+                let database = database.read().await;
+                infer_parameter_types(query, &database)
+            }
+            _ => Vec::new(),
+        };
+        if parameter_types.len() < declared_types.len() {
+            parameter_types.resize(declared_types.len(), SqlType::Text);
+        }
+        for (parameter_type, declared) in parameter_types.iter_mut().zip(declared_types) {
+            if let Some(declared) = declared {
+                *parameter_type = declared;
+            }
         }
 
         debug!(
@@ -194,7 +222,7 @@ impl ExtendedProtocol {
         let format_code_count = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
         pos += 2;
 
-        let mut _format_codes = Vec::new();
+        let mut format_codes = Vec::new();
         for _ in 0..format_code_count {
             if pos + 2 > data.len() {
                 return Err(YamlBaseError::Protocol(
@@ -202,7 +230,7 @@ impl ExtendedProtocol {
                 ));
             }
             let format = u16::from_be_bytes([data[pos], data[pos + 1]]);
-            _format_codes.push(format);
+            format_codes.push(format);
             pos += 2;
         }
 
@@ -240,7 +268,16 @@ impl ExtendedProtocol {
 
                 // Convert based on parameter type
                 let sql_type = statement.parameter_types.get(i).unwrap_or(&SqlType::Text);
-                let value = parse_parameter_value(value_data, sql_type)?;
+                // One code applies to all parameters, and none means text.
+                let format = match format_codes.as_slice() {
+                    [] => 0,
+                    [format] => *format,
+                    formats => formats.get(i).copied().unwrap_or(0),
+                };
+                let value = match format {
+                    0 => parse_text_parameter(value_data, sql_type)?,
+                    _ => parse_parameter_value(value_data, sql_type)?,
+                };
                 parameters.push(value);
             }
         }
@@ -298,6 +335,17 @@ impl ExtendedProtocol {
         }
     }
 
+    async fn run(
+        &self,
+        statement: &Statement,
+        executor: &QueryExecutor,
+    ) -> crate::Result<QueryResult> {
+        match self.route_catalog(statement)? {
+            Some(result) => Ok(result),
+            None => executor.execute(statement).await,
+        }
+    }
+
     pub async fn handle_describe(
         &self,
         stream: &mut TcpStream,
@@ -334,35 +382,23 @@ impl ExtendedProtocol {
                     }
                     stream.write_all(&buf).await?;
 
-                    // For SELECT queries, we need to describe the result
-                    if !stmt.parsed_statements.is_empty() {
-                        if let Some(result) = self.route_catalog(&stmt.parsed_statements[0])? {
-                            send_row_description(stream, &result).await?;
-                        } else if let sqlparser::ast::Statement::Query(query) =
-                            &stmt.parsed_statements[0]
-                        {
-                            // Try to extract column information from the query
-                            if let sqlparser::ast::SetExpr::Select(select) = &*query.body {
-                                let (columns, types) =
-                                    extract_columns_and_types_from_select(select, executor);
-                                send_row_description_for_columns_with_types(
-                                    stream, &columns, &types,
-                                )
-                                .await?;
-                            } else {
-                                // Send NoData if we can't determine columns
-                                buf.clear();
-                                buf.put_u8(b'n');
-                                buf.put_u32(4);
-                                stream.write_all(&buf).await?;
-                            }
-                        } else {
-                            // Non-SELECT statements don't return data
-                            buf.clear();
-                            buf.put_u8(b'n');
-                            buf.put_u32(4);
-                            stream.write_all(&buf).await?;
-                        }
+                    let Some(Statement::Query(query)) = stmt.parsed_statements.first() else {
+                        return send_no_data(stream).await;
+                    };
+                    // The columns do not depend on the parameters, which are not
+                    // known yet, nor on how many rows are asked for.
+                    let mut unbound = query.clone();
+                    unbound.limit = None;
+                    unbound.offset = None;
+                    if let Some(result) = self.route_catalog(&Statement::Query(unbound))? {
+                        send_row_description(stream, &result).await?;
+                    } else if let sqlparser::ast::SetExpr::Select(select) = &*query.body {
+                        let (columns, types) =
+                            extract_columns_and_types_from_select(select, executor);
+                        send_row_description_for_columns_with_types(stream, &columns, &types)
+                            .await?;
+                    } else {
+                        send_no_data(stream).await?;
                     }
                 } else {
                     return Err(YamlBaseError::Protocol(format!(
@@ -373,41 +409,19 @@ impl ExtendedProtocol {
             }
             b'P' => {
                 // Describe portal
-                if let Some(portal) = self.portals.get(name) {
-                    // For SELECT queries, describe the result
-                    if !portal.statement.parsed_statements.is_empty() {
-                        if let Some(result) =
-                            self.route_catalog(&portal.statement.parsed_statements[0])?
-                        {
-                            send_row_description(stream, &result).await?;
-                        } else if let sqlparser::ast::Statement::Query(_) =
-                            &portal.statement.parsed_statements[0]
-                        {
-                            match executor
-                                .execute(&portal.statement.parsed_statements[0])
-                                .await
-                            {
-                                Ok(result) => {
-                                    send_row_description(stream, &result).await?;
-                                }
-                                Err(_) => {
-                                    // Send NoData
-                                    let mut buf = BytesMut::new();
-                                    buf.put_u8(b'n');
-                                    buf.put_u32(4);
-                                    stream.write_all(&buf).await?;
-                                }
-                            }
-                        } else {
-                            // Send NoData
-                            let mut buf = BytesMut::new();
-                            buf.put_u8(b'n');
-                            buf.put_u32(4);
-                            stream.write_all(&buf).await?;
-                        }
+                let portal = self
+                    .portals
+                    .get(name)
+                    .ok_or_else(|| YamlBaseError::Protocol(format!("Unknown portal: {}", name)))?;
+                let result = match portal.bound_statement()? {
+                    Some(statement @ Statement::Query(_)) => {
+                        Some(self.run(&statement, executor).await?)
                     }
-                } else {
-                    return Err(YamlBaseError::Protocol(format!("Unknown portal: {}", name)));
+                    _ => None,
+                };
+                match result {
+                    Some(result) => send_row_description(stream, &result).await?,
+                    None => send_no_data(stream).await?,
                 }
             }
             _ => {
@@ -462,46 +476,29 @@ impl ExtendedProtocol {
         );
         debug!("Parameters: {:?}", portal.parameters);
 
-        // Execute the statement with parameter substitution
-        if !portal.statement.parsed_statements.is_empty() {
-            // Clone the statement and substitute parameters
-            let mut statement = portal.statement.parsed_statements[0].clone();
-            substitute_parameters(&mut statement, &portal.parameters)?;
+        let Some(statement) = portal.bound_statement()? else {
+            // EmptyQueryResponse
+            stream.write_all(&[b'I', 0, 0, 0, 4]).await?;
+            return Ok(());
+        };
+        let result = self.run(&statement, executor).await?;
+        debug!(
+            "Execute result: {} rows, columns: {:?}",
+            result.rows.len(),
+            result.columns
+        );
 
-            // Log the query after parameter substitution
-            debug!("Query after parameter substitution: {:?}", statement);
+        // Pass the result formats from the portal
+        send_data_rows(stream, &result, &portal.result_formats).await?;
 
-            // Check if this is a catalog query first
-            let result = match self.route_catalog(&statement)? {
-                Some(catalog_result) => {
-                    debug!("Catalog query handled by catalog router");
-                    catalog_result
-                }
-                None => executor.execute(&statement).await?,
-            };
-
-            debug!(
-                "Execute result: {} rows, {} columns: {:?}",
-                result.rows.len(),
-                result.columns.len(),
-                result.columns
-            );
-            if !result.rows.is_empty() {
-                debug!("First row: {:?}", result.rows[0]);
-            }
-
-            // Pass the result formats from the portal
-            send_data_rows(stream, &result, &portal.result_formats).await?;
-
-            // Send CommandComplete
-            let mut buf = BytesMut::new();
-            buf.put_u8(b'C');
-            let tag = format!("SELECT {}", result.rows.len());
-            buf.put_u32(4 + tag.len() as u32 + 1);
-            buf.put_slice(tag.as_bytes());
-            buf.put_u8(0);
-            stream.write_all(&buf).await?;
-        }
+        // Send CommandComplete
+        let mut buf = BytesMut::new();
+        buf.put_u8(b'C');
+        let tag = format!("SELECT {}", result.rows.len());
+        buf.put_u32(4 + tag.len() as u32 + 1);
+        buf.put_slice(tag.as_bytes());
+        buf.put_u8(0);
+        stream.write_all(&buf).await?;
 
         Ok(())
     }
@@ -526,6 +523,11 @@ impl ExtendedProtocol {
     pub fn close_portal(&mut self, name: &str) {
         self.portals.remove(name);
     }
+}
+
+async fn send_no_data(stream: &mut TcpStream) -> crate::Result<()> {
+    stream.write_all(&[b'n', 0, 0, 0, 4]).await?;
+    Ok(())
 }
 
 async fn send_row_description(stream: &mut TcpStream, result: &QueryResult) -> crate::Result<()> {
@@ -764,13 +766,13 @@ async fn send_data_rows(
                         Value::Double(_) => row_length += 4 + 8, // 4 bytes for length + 8 bytes for f64
                         _ => {
                             // For other types, fall back to text
-                            let val_str = val.to_string();
+                            let val_str = val.postgres_text();
                             row_length += 4 + val_str.len();
                         }
                     }
                 } else {
                     // Text format
-                    let val_str = val.to_string();
+                    let val_str = val.postgres_text();
                     row_length += 4 + val_str.len();
                 }
             }
@@ -831,14 +833,14 @@ async fn send_data_rows(
                         }
                         _ => {
                             // For other types, fall back to text
-                            let val_str = val.to_string();
+                            let val_str = val.postgres_text();
                             buf.put_i32(val_str.len() as i32);
                             buf.put_slice(val_str.as_bytes());
                         }
                     }
                 } else {
                     // Text format
-                    let val_str = val.to_string();
+                    let val_str = val.postgres_text();
                     buf.put_i32(val_str.len() as i32);
                     buf.put_slice(val_str.as_bytes());
                 }
@@ -856,6 +858,7 @@ fn oid_to_sql_type(oid: u32) -> SqlType {
         20 => SqlType::BigInt,           // int8
         21 => SqlType::Integer,          // int2
         23 => SqlType::Integer,          // int4
+        26 => SqlType::Integer,          // oid
         25 => SqlType::Text,             // text
         700 => SqlType::Float,           // float4
         701 => SqlType::Double,          // float8
@@ -890,107 +893,30 @@ fn sql_type_to_oid(sql_type: &SqlType) -> u32 {
     }
 }
 
-fn substitute_parameters(statement: &mut Statement, parameters: &[Value]) -> crate::Result<()> {
-    match statement {
-        Statement::Query(query) => {
-            substitute_parameters_in_query(query, parameters)?;
-        }
-        _ => {
-            return Err(YamlBaseError::Protocol(
-                "Parameter substitution only supported for queries".to_string(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn substitute_parameters_in_query(
-    query: &mut sqlparser::ast::Query,
-    parameters: &[Value],
-) -> crate::Result<()> {
-    if let sqlparser::ast::SetExpr::Select(select) = &mut *query.body
-        && let Some(selection) = &mut select.selection
-    {
-        substitute_parameters_in_expr(selection, parameters)?;
-    }
-    Ok(())
-}
-
-fn substitute_parameters_in_expr(expr: &mut Expr, parameters: &[Value]) -> crate::Result<()> {
+/// The number of a placeholder such as `$1`.
+fn placeholder_number(expr: &Expr) -> Option<usize> {
     match expr {
-        Expr::Value(SqlValue::Placeholder(s)) => {
-            // Parse placeholder like "$1", "$2", etc.
-            if let Some(num_str) = s.strip_prefix('$') {
-                if let Ok(param_idx) = num_str.parse::<usize>() {
-                    if param_idx > 0 && param_idx <= parameters.len() {
-                        let param_value = &parameters[param_idx - 1];
-                        *expr = value_to_sql_expr(param_value);
-                    } else {
-                        return Err(YamlBaseError::Protocol(format!(
-                            "Invalid parameter index: ${}",
-                            param_idx
-                        )));
-                    }
-                } else {
-                    return Err(YamlBaseError::Protocol(format!(
-                        "Invalid placeholder format: {}",
-                        s
-                    )));
-                }
-            }
-        }
-        Expr::BinaryOp { left, right, .. } => {
-            substitute_parameters_in_expr(left, parameters)?;
-            substitute_parameters_in_expr(right, parameters)?;
-        }
-        Expr::UnaryOp { expr, .. } => {
-            substitute_parameters_in_expr(expr, parameters)?;
-        }
-        Expr::InList { expr, list, .. } => {
-            substitute_parameters_in_expr(expr, parameters)?;
-            for item in list {
-                substitute_parameters_in_expr(item, parameters)?;
-            }
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            substitute_parameters_in_expr(expr, parameters)?;
-            substitute_parameters_in_expr(low, parameters)?;
-            substitute_parameters_in_expr(high, parameters)?;
-        }
-        Expr::Case {
-            operand,
-            conditions,
-            results,
-            else_result,
-        } => {
-            if let Some(op) = operand {
-                substitute_parameters_in_expr(op, parameters)?;
-            }
-            for cond in conditions {
-                substitute_parameters_in_expr(cond, parameters)?;
-            }
-            for res in results {
-                substitute_parameters_in_expr(res, parameters)?;
-            }
-            if let Some(else_res) = else_result {
-                substitute_parameters_in_expr(else_res, parameters)?;
-            }
-        }
-        Expr::Nested(inner) => {
-            substitute_parameters_in_expr(inner, parameters)?;
-        }
-        Expr::IsNull(inner) | Expr::IsNotNull(inner) => {
-            substitute_parameters_in_expr(inner, parameters)?;
-        }
-        Expr::Like { expr, pattern, .. } => {
-            substitute_parameters_in_expr(expr, parameters)?;
-            substitute_parameters_in_expr(pattern, parameters)?;
-        }
-        _ => {}
+        Expr::Value(SqlValue::Placeholder(name)) => name.strip_prefix('$')?.parse().ok(),
+        _ => None,
     }
-    Ok(())
+}
+
+fn substitute_parameters(statement: &mut Statement, parameters: &[Value]) -> crate::Result<()> {
+    let outcome = visit_expressions_mut(statement, |expr| {
+        if let Some(number) = placeholder_number(expr) {
+            match number.checked_sub(1).and_then(|i| parameters.get(i)) {
+                Some(value) => *expr = value_to_sql_expr(value),
+                None => return ControlFlow::Break(number),
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    match outcome {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(number) => Err(YamlBaseError::Protocol(format!(
+            "Invalid parameter index: ${number}"
+        ))),
+    }
 }
 
 fn value_to_sql_expr(value: &Value) -> Expr {
@@ -1010,177 +936,264 @@ fn value_to_sql_expr(value: &Value) -> Expr {
     }
 }
 
-fn infer_parameter_types(query: &sqlparser::ast::Query) -> Vec<SqlType> {
-    let mut parameter_types = std::collections::HashMap::new();
+/// The type of every parameter of a query, taken from what it is compared with.
+fn infer_parameter_types(query: &Query, database: &Database) -> Vec<SqlType> {
+    let tables = QueryTables::new(query, database);
+    let mut types: HashMap<usize, SqlType> = HashMap::new();
 
-    if let sqlparser::ast::SetExpr::Select(select) = &*query.body {
-        if let Some(selection) = &select.selection {
-            infer_types_in_expr(selection, &mut parameter_types);
+    for count in [
+        query.limit.as_ref(),
+        query.offset.as_ref().map(|o| &o.value),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(number) = placeholder_number(count) {
+            types.insert(number, SqlType::BigInt);
         }
+    }
 
-        // Also check projection for parameters in aggregate functions
-        for item in &select.projection {
-            match item {
-                SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
-                    infer_types_in_projection_expr(expr, &mut parameter_types);
-                }
-                _ => {}
+    // A parameter takes the type of the expression on the other side.
+    let mut pair = |parameter: &Expr, other: &Expr| {
+        if let Some(number) = placeholder_number(parameter)
+            && let Some(sql_type) = tables.type_of(other)
+        {
+            types.entry(number).or_insert(sql_type);
+        }
+    };
+    let _ = visit_expressions(query, |expr| {
+        match expr {
+            Expr::BinaryOp {
+                left,
+                op:
+                    BinaryOperator::Eq
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Lt
+                    | BinaryOperator::LtEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::GtEq
+                    | BinaryOperator::Plus
+                    | BinaryOperator::Minus
+                    | BinaryOperator::Multiply
+                    | BinaryOperator::Divide
+                    | BinaryOperator::Modulo,
+                right,
+            } => {
+                pair(left, right);
+                pair(right, left);
             }
+            Expr::InList { expr, list, .. } => {
+                for item in list {
+                    pair(item, expr);
+                    pair(expr, item);
+                }
+            }
+            Expr::Between {
+                expr, low, high, ..
+            } => {
+                pair(low, expr);
+                pair(high, expr);
+                pair(expr, low);
+            }
+            _ => {}
         }
-    }
+        ControlFlow::<()>::Continue(())
+    });
 
-    // Convert HashMap to Vec, using the parameter index as the key
-    let max_param = parameter_types.keys().max().copied().unwrap_or(0);
-    let mut result = Vec::new();
-    for i in 1..=max_param {
-        result.push(parameter_types.get(&i).cloned().unwrap_or(SqlType::Text));
-    }
-    result
+    // Every placeholder is a parameter, wherever it is. A cast names its type.
+    let _ = visit_expressions(query, |expr| {
+        if let Expr::Cast {
+            expr, data_type, ..
+        } = expr
+            && let Some(number) = placeholder_number(expr)
+            && let Some(sql_type) = parameter_type_of_cast(data_type)
+        {
+            types.insert(number, sql_type);
+        }
+        if let Some(number) = placeholder_number(expr) {
+            types.entry(number).or_insert(SqlType::Text);
+        }
+        ControlFlow::<()>::Continue(())
+    });
+
+    let count = types.keys().max().copied().unwrap_or(0);
+    (1..=count)
+        .map(|number| types.remove(&number).unwrap_or(SqlType::Text))
+        .collect()
 }
 
-fn infer_types_in_expr(
-    expr: &Expr,
-    parameter_types: &mut std::collections::HashMap<usize, SqlType>,
-) {
-    match expr {
-        Expr::BinaryOp { left, op, right } => {
-            // For comparison operators, try to infer parameter type from the other side
-            match op {
-                sqlparser::ast::BinaryOperator::Eq
-                | sqlparser::ast::BinaryOperator::NotEq
-                | sqlparser::ast::BinaryOperator::Lt
-                | sqlparser::ast::BinaryOperator::LtEq
-                | sqlparser::ast::BinaryOperator::Gt
-                | sqlparser::ast::BinaryOperator::GtEq => {
-                    // If one side is a parameter and the other is a column, infer type
-                    if let Expr::Value(SqlValue::Placeholder(s)) = &**left
-                        && let Some(num_str) = s.strip_prefix('$')
-                        && let Ok(param_num) = num_str.parse::<usize>()
-                        && let Some(inferred_type) = infer_type_from_expr(right)
-                    {
-                        parameter_types.insert(param_num, inferred_type);
-                    }
-                    if let Expr::Value(SqlValue::Placeholder(s)) = &**right
-                        && let Some(num_str) = s.strip_prefix('$')
-                        && let Ok(param_num) = num_str.parse::<usize>()
-                        && let Some(inferred_type) = infer_type_from_expr(left)
-                    {
-                        parameter_types.insert(param_num, inferred_type);
-                    }
-                }
-                sqlparser::ast::BinaryOperator::And | sqlparser::ast::BinaryOperator::Or => {
-                    // For AND/OR, recurse into both sides
-                    infer_types_in_expr(left, parameter_types);
-                    infer_types_in_expr(right, parameter_types);
-                }
-                _ => {}
-            }
-        }
-        Expr::UnaryOp { expr, .. } => {
-            infer_types_in_expr(expr, parameter_types);
-        }
-        Expr::InList { expr, list, .. } => {
-            infer_types_in_expr(expr, parameter_types);
-            for item in list {
-                infer_types_in_expr(item, parameter_types);
-            }
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            infer_types_in_expr(expr, parameter_types);
-            infer_types_in_expr(low, parameter_types);
-            infer_types_in_expr(high, parameter_types);
-        }
-        Expr::Case {
-            operand,
-            conditions,
-            results,
-            else_result,
-        } => {
-            if let Some(op) = operand {
-                infer_types_in_expr(op, parameter_types);
-            }
-            for cond in conditions {
-                infer_types_in_expr(cond, parameter_types);
-            }
-            for res in results {
-                infer_types_in_expr(res, parameter_types);
-            }
-            if let Some(else_res) = else_result {
-                infer_types_in_expr(else_res, parameter_types);
-            }
-        }
-        Expr::Nested(inner) => {
-            infer_types_in_expr(inner, parameter_types);
-        }
-        Expr::IsNull(inner) | Expr::IsNotNull(inner) => {
-            infer_types_in_expr(inner, parameter_types);
-        }
-        Expr::Like { expr, pattern, .. } => {
-            // For LIKE expressions, both sides should be text
-            infer_types_in_expr(expr, parameter_types);
+/// The tables a query names, each with the name its columns are qualified by.
+struct QueryTables<'a> {
+    tables: Vec<(String, &'a Table)>,
+}
 
-            // If the pattern is a parameter, mark it as text
-            if let Expr::Value(SqlValue::Placeholder(s)) = &**pattern {
-                if let Some(num_str) = s.strip_prefix('$')
-                    && let Ok(param_num) = num_str.parse::<usize>()
+impl<'a> QueryTables<'a> {
+    fn new(query: &Query, database: &'a Database) -> Self {
+        struct Finder<'a> {
+            database: &'a Database,
+            tables: Vec<(String, &'a Table)>,
+        }
+        impl Visitor for Finder<'_> {
+            type Break = ();
+
+            fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+                if let TableFactor::Table { name, alias, .. } = factor
+                    && let Some(name) = name.0.last()
+                    && let Some(table) = self.database.get_table(&name.value)
                 {
-                    parameter_types.insert(param_num, SqlType::Text);
+                    let name = alias.as_ref().map_or(name, |alias| &alias.name);
+                    self.tables.push((name.value.clone(), table));
                 }
-            } else {
-                infer_types_in_expr(pattern, parameter_types);
+                ControlFlow::Continue(())
             }
         }
-        _ => {}
+        let mut finder = Finder {
+            database,
+            tables: Vec::new(),
+        };
+        let _ = query.visit(&mut finder);
+        Self {
+            tables: finder.tables,
+        }
+    }
+
+    fn type_of(&self, expr: &Expr) -> Option<SqlType> {
+        match expr {
+            Expr::Nested(inner) | Expr::UnaryOp { expr: inner, .. } => self.type_of(inner),
+            Expr::Identifier(name) => self
+                .column_type(None, &name.value)
+                .or_else(|| usual_type(&name.value)),
+            Expr::CompoundIdentifier(parts) => match parts.as_slice() {
+                [.., table, name] => self
+                    .column_type(Some(&table.value), &name.value)
+                    .or_else(|| usual_type(&name.value)),
+                _ => None,
+            },
+            Expr::Cast { data_type, .. } => parameter_type_of_cast(data_type),
+            Expr::BinaryOp { left, .. } => self.type_of(left),
+            Expr::Function(function) => match function.name.0.last()?.value.to_lowercase().as_str()
+            {
+                "count" => Some(SqlType::BigInt),
+                "lower" | "upper" | "trim" => Some(SqlType::Text),
+                _ => None,
+            },
+            Expr::Value(SqlValue::Boolean(_)) => Some(SqlType::Boolean),
+            Expr::Value(SqlValue::Number(number, _)) if number.contains('.') => {
+                Some(SqlType::Double)
+            }
+            Expr::Value(SqlValue::Number(_, _)) => Some(SqlType::Integer),
+            Expr::Value(SqlValue::SingleQuotedString(_)) => Some(SqlType::Text),
+            _ => None,
+        }
+    }
+
+    fn column_type(&self, table: Option<&str>, column: &str) -> Option<SqlType> {
+        self.tables
+            .iter()
+            .filter(|(name, _)| table.is_none_or(|table| table.eq_ignore_ascii_case(name)))
+            .find_map(|(_, table)| {
+                let index = table.get_column_index(column)?;
+                Some(table.columns[index].sql_type.clone())
+            })
     }
 }
 
-fn infer_type_from_expr(expr: &Expr) -> Option<SqlType> {
-    match expr {
-        Expr::Identifier(ident) => {
-            // Try to infer type from column name
-            match ident.value.to_lowercase().as_str() {
-                "age" | "id" | "count" | "quantity" | "value" => Some(SqlType::Integer),
-                "price" | "amount" | "total" => Some(SqlType::Double),
-                "active" | "enabled" | "deleted" | "is_active" | "in_stock" => {
-                    Some(SqlType::Boolean)
-                }
-                "name" | "username" | "email" | "description" | "status" | "customer_name" => {
-                    Some(SqlType::Text)
-                }
-                "created_at" | "updated_at" => Some(SqlType::Timestamp),
-                "created_date" => Some(SqlType::Date),
-                _ => None,
-            }
-        }
-        Expr::Value(SqlValue::Boolean(_)) => Some(SqlType::Boolean),
-        Expr::Value(SqlValue::Number(_, _)) => Some(SqlType::Integer),
-        Expr::Value(SqlValue::SingleQuotedString(_)) => Some(SqlType::Text),
+fn parameter_type_of_cast(data_type: &DataType) -> Option<SqlType> {
+    match data_type {
+        DataType::Int(_) | DataType::Integer(_) | DataType::Int4(_) => Some(SqlType::Integer),
+        DataType::BigInt(_) | DataType::Int8(_) => Some(SqlType::BigInt),
+        DataType::Boolean | DataType::Bool => Some(SqlType::Boolean),
+        DataType::DoublePrecision | DataType::Float8 => Some(SqlType::Double),
+        DataType::Text | DataType::Varchar(_) => Some(SqlType::Text),
+        DataType::Date => Some(SqlType::Date),
+        DataType::Uuid => Some(SqlType::Uuid),
         _ => None,
     }
 }
 
-fn infer_types_in_projection_expr(
-    expr: &Expr,
-    parameter_types: &mut std::collections::HashMap<usize, SqlType>,
-) {
-    match expr {
-        Expr::Function(func) => {
-            // Check function arguments for parameters
-            if let FunctionArguments::List(args) = &func.args {
-                for arg in &args.args {
-                    if let FunctionArg::Unnamed(FunctionArgExpr::Expr(arg_expr)) = arg {
-                        infer_types_in_expr(arg_expr, parameter_types);
-                    }
-                }
-            }
+/// The type a column of this name usually has, for columns that belong to no
+/// table, such as those of a subquery.
+fn usual_type(name: &str) -> Option<SqlType> {
+    match name.to_lowercase().as_str() {
+        "age" | "id" | "count" | "quantity" | "value" => Some(SqlType::Integer),
+        "price" | "amount" | "total" => Some(SqlType::Double),
+        "active" | "enabled" | "deleted" | "is_active" | "in_stock" => Some(SqlType::Boolean),
+        "name" | "username" | "email" | "description" | "status" | "customer_name" => {
+            Some(SqlType::Text)
         }
-        _ => {
-            // For non-function expressions in projection, just use regular inference
-            infer_types_in_expr(expr, parameter_types);
-        }
+        "created_at" | "updated_at" => Some(SqlType::Timestamp),
+        "created_date" => Some(SqlType::Date),
+        _ => None,
     }
+}
+
+fn parse_text_parameter(data: &[u8], sql_type: &SqlType) -> crate::Result<Value> {
+    let text = std::str::from_utf8(data)
+        .map_err(|_| YamlBaseError::Protocol("Invalid UTF-8 in parameter".to_string()))?;
+    let value = match sql_type {
+        SqlType::Integer | SqlType::BigInt => text.trim().parse().ok().map(Value::Integer),
+        SqlType::Float => text.trim().parse().ok().map(Value::Float),
+        SqlType::Double => text.trim().parse().ok().map(Value::Double),
+        SqlType::Boolean => match text.trim().to_lowercase().as_str() {
+            "t" | "true" | "1" | "yes" | "on" => Some(Value::Boolean(true)),
+            "f" | "false" | "0" | "no" | "off" => Some(Value::Boolean(false)),
+            _ => None,
+        },
+        SqlType::Decimal(_, _) => text.trim().parse().ok().map(Value::Decimal),
+        _ => Some(Value::Text(text.to_string())),
+    };
+    value.ok_or_else(|| {
+        YamlBaseError::TypeConversion(format!("invalid value for a parameter: '{text}'"))
+    })
+}
+
+/// The day PostgreSQL counts dates and timestamps from.
+const POSTGRES_EPOCH: NaiveDate = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
+
+fn fixed<const N: usize>(data: &[u8], what: &str) -> crate::Result<[u8; N]> {
+    data.try_into()
+        .map_err(|_| YamlBaseError::Protocol(format!("Invalid {what} size")))
+}
+
+fn out_of_range(what: &str) -> YamlBaseError {
+    YamlBaseError::TypeConversion(format!("{what} parameter out of range"))
+}
+
+/// Reads PostgreSQL's binary `numeric`: a header of four 16-bit numbers (digit
+/// count, weight of the first digit, sign, scale), then digits in base 10000.
+fn parse_binary_numeric(data: &[u8]) -> crate::Result<Decimal> {
+    let invalid = || out_of_range("numeric");
+    let words: Vec<u16> = data
+        .chunks(2)
+        .map(|word| fixed(word, "numeric").map(u16::from_be_bytes))
+        .collect::<crate::Result<_>>()?;
+    let [count, weight, sign, scale, digits @ ..] = words.as_slice() else {
+        return Err(invalid());
+    };
+    if digits.len() != usize::from(*count) || !matches!(sign, 0 | 0x4000) {
+        return Err(invalid());
+    }
+    let exponent = i64::from(*weight as i16) + 1;
+    let mut text = String::from(if *sign == 0 { "" } else { "-" });
+    text.push('0');
+    let digit = |index: i64| {
+        let digit = usize::try_from(index).ok().and_then(|i| digits.get(i));
+        format!("{:04}", digit.copied().unwrap_or(0))
+    };
+    // A decimal holds at most 29 digits, which is 8 groups.
+    if exponent > 8 || *scale > 28 {
+        return Err(invalid());
+    }
+    for index in 0..exponent {
+        text.push_str(&digit(index));
+    }
+    let groups = i64::from(scale.div_ceil(4));
+    let fraction: String = (0..groups).map(|i| digit(exponent + i)).collect();
+    if *scale > 0 {
+        text.push('.');
+        text.push_str(&fraction[..usize::from(*scale)]);
+    }
+    text.parse().map_err(|_| invalid())
 }
 
 fn parse_parameter_value(data: &[u8], sql_type: &SqlType) -> crate::Result<Value> {
@@ -1248,11 +1261,69 @@ fn parse_parameter_value(data: &[u8], sql_type: &SqlType) -> crate::Result<Value
                 Err(YamlBaseError::Protocol("Invalid boolean size".to_string()))
             }
         }
+        SqlType::Date => {
+            let days = i32::from_be_bytes(fixed(data, "date")?);
+            let date = POSTGRES_EPOCH.checked_add_signed(chrono::Duration::days(days.into()));
+            date.map(Value::Date).ok_or_else(|| out_of_range("date"))
+        }
+        SqlType::Timestamp => {
+            let micros = i64::from_be_bytes(fixed(data, "timestamp")?);
+            let epoch = POSTGRES_EPOCH.and_time(NaiveTime::MIN);
+            let timestamp = epoch.checked_add_signed(chrono::Duration::microseconds(micros));
+            timestamp
+                .map(Value::Timestamp)
+                .ok_or_else(|| out_of_range("timestamp"))
+        }
+        SqlType::Time => {
+            let micros = i64::from_be_bytes(fixed(data, "time")?);
+            let time = u32::try_from(micros.div_euclid(1_000_000))
+                .ok()
+                .and_then(|seconds| {
+                    let nanos = micros.rem_euclid(1_000_000) as u32 * 1000;
+                    NaiveTime::from_num_seconds_from_midnight_opt(seconds, nanos)
+                });
+            time.map(Value::Time).ok_or_else(|| out_of_range("time"))
+        }
+        SqlType::Uuid => Ok(Value::Uuid(uuid::Uuid::from_bytes(fixed(data, "uuid")?))),
+        SqlType::Decimal(_, _) => parse_binary_numeric(data).map(Value::Decimal),
+        // The text of a `jsonb` value follows a version number.
+        SqlType::Json => parse_text_parameter(data.strip_prefix(&[1]).unwrap_or(data), sql_type),
         _ => {
             // For text types, assume UTF-8 encoding
             let text = std::str::from_utf8(data)
                 .map_err(|_| YamlBaseError::Protocol("Invalid UTF-8 in parameter".to_string()))?;
             Ok(Value::Text(text.to_string()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_numerics_are_decoded_exactly() {
+        let decode = |words: &[u16]| {
+            let data: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+            parse_binary_numeric(&data).map(|n| n.to_string()).ok()
+        };
+        // Count, weight, sign and scale, then the digits in base 10000.
+        for (words, expected) in [
+            (&[0, 0, 0, 0][..], Some("0")),
+            (&[2, 0, 0, 2, 9, 9900], Some("9.99")),
+            (&[2, 0, 0x4000, 2, 9, 9900], Some("-9.99")),
+            (&[2, 1, 0, 0, 1, 2345], Some("12345")),
+            (&[1, 1, 0, 0, 5], Some("50000")),
+            (&[1, (-1i16) as u16, 0, 4, 5], Some("0.0005")),
+            (&[1, (-2i16) as u16, 0, 6, 1200], Some("0.000012")),
+            // NaN, a missing digit and a number no decimal can hold.
+            (&[0, 0, 0xC000, 0], None),
+            (&[2, 0, 0, 2, 9], None),
+            (&[1, 200, 0, 0, 1], None),
+            (&[], None),
+        ] {
+            assert_eq!(decode(words).as_deref(), expected, "{words:?}");
+        }
+        assert!(parse_binary_numeric(&[0, 1, 2]).is_err());
     }
 }

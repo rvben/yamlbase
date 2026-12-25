@@ -1,4 +1,5 @@
-use crate::database::{Storage, Value};
+use crate::database::constraints::{Constraint, ConstraintKind};
+use crate::database::{Database, Storage, Value};
 use crate::sql::executor::QueryResult;
 use crate::yaml::schema::SqlType;
 use std::sync::Arc;
@@ -10,6 +11,7 @@ pub struct PostgresInformationSchema {
     tables: Vec<InformationSchemaTable>,
     columns: Vec<InformationSchemaColumn>,
     schemata: Vec<InformationSchemaSchema>,
+    constraints: Vec<Constraint>,
 }
 
 #[derive(Debug, Clone)]
@@ -82,12 +84,27 @@ pub struct InformationSchemaSchema {
     pub sql_path: Option<String>,
 }
 
+fn text(value: &str) -> Value {
+    Value::Text(value.to_string())
+}
+
+/// The catalog, schema and name of a constraint.
+fn constraint_name(constraint: &Constraint) -> Vec<Value> {
+    vec![text("postgres"), text("public"), text(&constraint.name)]
+}
+
+/// The catalog, schema and name of a table.
+fn table_name(name: &str) -> Vec<Value> {
+    vec![text("postgres"), text("public"), text(name)]
+}
+
 impl PostgresInformationSchema {
     pub fn new(_storage: Arc<Storage>) -> Self {
         let mut schema = Self {
             tables: Vec::new(),
             columns: Vec::new(),
             schemata: Vec::new(),
+            constraints: Vec::new(),
         };
 
         schema.initialize_system_schemata();
@@ -126,6 +143,15 @@ impl PostgresInformationSchema {
         ];
     }
 
+    /// Adds every table of `db` with its columns and constraints.
+    pub fn add_database(&mut self, db: &Database) {
+        for (table_name, table) in &db.tables {
+            self.add_user_table(table_name, &table.columns);
+        }
+        self.constraints = db.constraints();
+    }
+
+    /// Adds one table and its columns, without constraints.
     pub fn add_user_table(&mut self, table_name: &str, columns: &[crate::database::Column]) {
         // Add table to information_schema.tables
         self.tables.push(InformationSchemaTable {
@@ -149,8 +175,13 @@ impl PostgresInformationSchema {
                 table_name: table_name.to_string(),
                 column_name: column.name.clone(),
                 ordinal_position: (i + 1) as i32,
-                column_default: None,
-                is_nullable: if column.primary_key { "NO" } else { "YES" }.to_string(),
+                column_default: column.postgres_default(),
+                is_nullable: if column.primary_key || !column.nullable {
+                    "NO"
+                } else {
+                    "YES"
+                }
+                .to_string(),
                 data_type,
                 character_maximum_length: char_max_len,
                 character_octet_length: char_max_len,
@@ -220,7 +251,25 @@ impl PostgresInformationSchema {
         }
     }
 
-    pub fn query_tables(&self, where_clause: Option<&str>) -> QueryResult {
+    pub(crate) fn table(&self, name: &str) -> Option<QueryResult> {
+        Some(match name {
+            "tables" => self.query_tables(),
+            "columns" => self.query_columns(),
+            "schemata" => self.query_schemata(),
+            "table_constraints" => self.query_table_constraints(),
+            "key_column_usage" => self.query_key_column_usage(),
+            "referential_constraints" => self.query_referential_constraints(),
+            "constraint_column_usage" => self.query_constraint_column_usage(),
+            "check_constraints" => self.query_check_constraints(),
+            "routines" => self.query_routines(),
+            "parameters" => self.query_parameters(),
+            "views" => self.query_views(),
+            "sequences" => self.query_sequences(),
+            _ => return None,
+        })
+    }
+
+    pub fn query_tables(&self) -> QueryResult {
         let columns = vec![
             "table_catalog".to_string(),
             "table_schema".to_string(),
@@ -241,20 +290,6 @@ impl PostgresInformationSchema {
 
         let mut rows = Vec::new();
         for table in &self.tables {
-            // Simple filtering
-            if let Some(where_clause) = where_clause {
-                if where_clause.contains("table_schema = 'public'")
-                    && table.table_schema != "public"
-                {
-                    continue;
-                }
-                if where_clause.contains("table_type = 'BASE TABLE'")
-                    && table.table_type != "BASE TABLE"
-                {
-                    continue;
-                }
-            }
-
             rows.push(vec![
                 Value::Text(table.table_catalog.clone()),
                 Value::Text(table.table_schema.clone()),
@@ -272,7 +307,7 @@ impl PostgresInformationSchema {
         }
     }
 
-    pub fn query_columns(&self, where_clause: Option<&str>) -> QueryResult {
+    pub fn query_columns(&self) -> QueryResult {
         let columns = vec![
             "table_catalog".to_string(),
             "table_schema".to_string(),
@@ -321,20 +356,6 @@ impl PostgresInformationSchema {
 
         let mut rows = Vec::new();
         for column in &self.columns {
-            // Simple filtering
-            if let Some(where_clause) = where_clause {
-                if where_clause.contains("table_schema = 'public'")
-                    && column.table_schema != "public"
-                {
-                    continue;
-                }
-                if let Some(table_name) = self.extract_table_name_from_where(where_clause)
-                    && column.table_name != table_name
-                {
-                    continue;
-                }
-            }
-
             rows.push(vec![
                 Value::Text(column.table_catalog.clone()),
                 Value::Text(column.table_schema.clone()),
@@ -400,7 +421,7 @@ impl PostgresInformationSchema {
         }
     }
 
-    pub fn query_schemata(&self, where_clause: Option<&str>) -> QueryResult {
+    pub fn query_schemata(&self) -> QueryResult {
         let columns = vec![
             "catalog_name".to_string(),
             "schema_name".to_string(),
@@ -421,20 +442,6 @@ impl PostgresInformationSchema {
 
         let mut rows = Vec::new();
         for schema in &self.schemata {
-            // Simple filtering
-            if let Some(where_clause) = where_clause {
-                if where_clause.contains("schema_name != 'information_schema'")
-                    && schema.schema_name == "information_schema"
-                {
-                    continue;
-                }
-                if where_clause.contains("schema_name != 'pg_catalog'")
-                    && schema.schema_name == "pg_catalog"
-                {
-                    continue;
-                }
-            }
-
             rows.push(vec![
                 Value::Text(schema.catalog_name.clone()),
                 Value::Text(schema.schema_name.clone()),
@@ -529,17 +536,6 @@ impl PostgresInformationSchema {
         }
     }
 
-    fn extract_table_name_from_where(&self, where_clause: &str) -> Option<String> {
-        // Simple extraction of table_name = 'value'
-        if let Some(start) = where_clause.find("table_name = '") {
-            let start = start + 14; // length of "table_name = '"
-            if let Some(end) = where_clause[start..].find('\'') {
-                return Some(where_clause[start..start + end].to_string());
-            }
-        }
-        None
-    }
-
     pub fn query_table_constraints(&self) -> QueryResult {
         let columns = vec![
             "constraint_catalog".to_string(),
@@ -567,25 +563,28 @@ impl PostgresInformationSchema {
             SqlType::Text,
         ];
 
-        let mut rows = Vec::new();
-
-        // Add primary key constraints for each table
-        for table in &self.tables {
-            if table.table_schema == "public" {
-                rows.push(vec![
-                    Value::Text("postgres".to_string()),
-                    Value::Text("public".to_string()),
-                    Value::Text(format!("{}_pkey", table.table_name)),
-                    Value::Text("postgres".to_string()),
-                    Value::Text("public".to_string()),
-                    Value::Text(table.table_name.clone()),
-                    Value::Text("PRIMARY KEY".to_string()),
-                    Value::Text("NO".to_string()),
-                    Value::Text("NO".to_string()),
-                    Value::Text("YES".to_string()),
-                ]);
-            }
-        }
+        let rows = self
+            .constraints
+            .iter()
+            .map(|constraint| {
+                let mut row = constraint_name(constraint);
+                row.extend(table_name(&constraint.table));
+                row.extend(
+                    [
+                        match constraint.kind {
+                            ConstraintKind::PrimaryKey => "PRIMARY KEY",
+                            ConstraintKind::Unique => "UNIQUE",
+                            ConstraintKind::ForeignKey { .. } => "FOREIGN KEY",
+                        },
+                        "NO",
+                        "NO",
+                        "YES",
+                    ]
+                    .map(text),
+                );
+                row
+            })
+            .collect();
 
         QueryResult {
             columns,
@@ -620,30 +619,22 @@ impl PostgresInformationSchema {
         ];
 
         let mut rows = Vec::new();
-
-        // Add key columns for primary keys
-        for table in &self.tables {
-            if table.table_schema == "public" {
-                // Find primary key columns for this table
-                let pk_columns: Vec<&InformationSchemaColumn> = self
-                    .columns
-                    .iter()
-                    .filter(|col| col.table_name == table.table_name && col.is_nullable == "NO")
-                    .collect();
-
-                for (idx, col) in pk_columns.iter().enumerate() {
-                    rows.push(vec![
-                        Value::Text("postgres".to_string()),
-                        Value::Text("public".to_string()),
-                        Value::Text(format!("{}_pkey", table.table_name)),
-                        Value::Text("postgres".to_string()),
-                        Value::Text("public".to_string()),
-                        Value::Text(table.table_name.clone()),
-                        Value::Text(col.column_name.clone()),
-                        Value::Integer((idx + 1) as i64),
-                        Value::Null,
-                    ]);
-                }
+        for constraint in &self.constraints {
+            // A foreign key names one column, the first of the key it points to.
+            let is_foreign_key = matches!(constraint.kind, ConstraintKind::ForeignKey { .. });
+            for (position, column) in (1..).zip(&constraint.columns) {
+                let mut row = constraint_name(constraint);
+                row.extend(table_name(&constraint.table));
+                row.extend([
+                    text(column),
+                    Value::Integer(position),
+                    if is_foreign_key {
+                        Value::Integer(1)
+                    } else {
+                        Value::Null
+                    },
+                ]);
+                rows.push(row);
             }
         }
 
@@ -679,11 +670,59 @@ impl PostgresInformationSchema {
             SqlType::Text,
         ];
 
-        // Return empty - no foreign keys defined in YAML yet
+        let mut rows = Vec::new();
+        for constraint in &self.constraints {
+            let ConstraintKind::ForeignKey { table, column, .. } = &constraint.kind else {
+                continue;
+            };
+            let target = self.constraints.iter().find(|key| {
+                key.table == *table
+                    && !matches!(key.kind, ConstraintKind::ForeignKey { .. })
+                    && key.columns == [column.as_str()]
+            });
+            let mut row = constraint_name(constraint);
+            row.extend(target.map_or_else(|| vec![Value::Null; 3], constraint_name));
+            row.extend(["NONE", "NO ACTION", "NO ACTION"].map(text));
+            rows.push(row);
+        }
+
         QueryResult {
             columns,
             column_types,
-            rows: vec![],
+            rows,
+        }
+    }
+
+    /// The columns each constraint uses: the referenced ones for a foreign key.
+    pub fn query_constraint_column_usage(&self) -> QueryResult {
+        let columns = [
+            "table_catalog",
+            "table_schema",
+            "table_name",
+            "column_name",
+            "constraint_catalog",
+            "constraint_schema",
+            "constraint_name",
+        ];
+        let mut rows = Vec::new();
+        for constraint in &self.constraints {
+            let (table, used) = match &constraint.kind {
+                ConstraintKind::ForeignKey { table, column, .. } => {
+                    (table, std::slice::from_ref(column))
+                }
+                _ => (&constraint.table, constraint.columns.as_slice()),
+            };
+            for column in used {
+                let mut row = table_name(table);
+                row.push(text(column));
+                row.extend(constraint_name(constraint));
+                rows.push(row);
+            }
+        }
+        QueryResult {
+            columns: columns.map(str::to_string).to_vec(),
+            column_types: vec![SqlType::Text; columns.len()],
+            rows,
         }
     }
 

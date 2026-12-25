@@ -1,3 +1,4 @@
+pub(crate) mod constraints;
 pub mod index;
 pub mod schema;
 pub mod storage;

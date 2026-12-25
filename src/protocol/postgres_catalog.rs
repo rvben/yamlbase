@@ -1,7 +1,13 @@
-use crate::database::{Storage, Value};
+use crate::database::constraints::{Constraint, ConstraintKind};
+use crate::database::{Database, Storage, Value};
 use crate::sql::executor::QueryResult;
 use crate::yaml::schema::SqlType;
 use std::sync::Arc;
+
+/// User tables are numbered from here, above the range of system objects.
+const FIRST_TABLE_OID: u32 = 16384;
+/// Constraints are numbered from here, in the order of `Database::constraints`.
+pub(crate) const FIRST_CONSTRAINT_OID: u32 = 20000;
 
 /// PostgreSQL system catalog implementation
 /// Provides essential pg_catalog tables that PostgreSQL clients expect
@@ -13,6 +19,17 @@ pub struct PostgresCatalog {
     pg_namespace: Vec<PgNamespace>,
     pg_database: Vec<PgDatabase>,
     pg_constraint: Vec<PgConstraint>,
+    pg_attrdef: Vec<PgAttrdef>,
+    /// The constraints behind `pg_constraint`, in the same order.
+    constraints: Vec<Constraint>,
+}
+
+/// The default of a column. `adbin` holds the expression as text.
+#[derive(Debug, Clone)]
+struct PgAttrdef {
+    adrelid: u32,
+    adnum: i16,
+    adbin: String,
 }
 
 #[derive(Debug, Clone)]
@@ -104,8 +121,6 @@ pub struct PgAttribute {
     pub attnotnull: bool,
     pub atthasdef: bool,
     pub atthasmissing: bool,
-    pub attidentity: char,
-    pub attgenerated: char,
     pub attisdropped: bool,
     pub attislocal: bool,
     pub attinhcount: i32,
@@ -171,7 +186,118 @@ pub struct PgConstraint {
     pub conbin: Option<String>, // Check constraint expression
 }
 
+fn pg_constraint(oid: u32, constraint: &Constraint) -> PgConstraint {
+    let is_foreign_key = matches!(constraint.kind, ConstraintKind::ForeignKey { .. });
+    let (contype, confrelid, confkey) = match constraint.kind {
+        ConstraintKind::PrimaryKey => ('p', 0, Vec::new()),
+        ConstraintKind::Unique => ('u', 0, Vec::new()),
+        ConstraintKind::ForeignKey {
+            table_index,
+            column_index,
+            ..
+        } => (
+            'f',
+            FIRST_TABLE_OID + table_index as u32,
+            vec![(column_index + 1) as i16],
+        ),
+    };
+    let action = if is_foreign_key { 'a' } else { ' ' }; // no action
+    let equals = if is_foreign_key { vec![96] } else { Vec::new() }; // the = operator
+    PgConstraint {
+        oid,
+        conname: constraint.name.clone(),
+        connamespace: 2200, // public schema
+        contype,
+        condeferrable: false,
+        condeferred: false,
+        convalidated: true,
+        conrelid: FIRST_TABLE_OID + constraint.table_index as u32,
+        contypid: 0,
+        conindid: 0,
+        conparentid: 0,
+        confrelid,
+        confupdtype: action,
+        confdeltype: action,
+        confmatchtype: if is_foreign_key { 's' } else { ' ' }, // simple
+        conislocal: true,
+        coninhcount: 0,
+        connoinherit: false,
+        conkey: constraint
+            .column_indexes
+            .iter()
+            .map(|&index| (index + 1) as i16)
+            .collect(),
+        confkey,
+        conpfeqop: equals.clone(),
+        conppeqop: equals.clone(),
+        conffeqop: equals,
+        conexclop: Vec::new(),
+        conbin: None,
+    }
+}
+
+type TableQuery = fn(&PostgresCatalog) -> QueryResult;
+
+/// The tables of `pg_catalog` that have rows or known columns.
+const TABLES: [(&str, TableQuery); 25] = [
+    ("pg_type", PostgresCatalog::query_pg_type),
+    ("pg_class", PostgresCatalog::query_pg_class),
+    ("pg_attribute", PostgresCatalog::query_pg_attribute),
+    ("pg_attrdef", PostgresCatalog::query_pg_attrdef),
+    ("pg_namespace", PostgresCatalog::query_pg_namespace),
+    ("pg_database", PostgresCatalog::query_pg_database),
+    ("pg_proc", PostgresCatalog::query_pg_proc),
+    ("pg_index", PostgresCatalog::query_pg_index),
+    ("pg_constraint", PostgresCatalog::query_pg_constraint),
+    ("pg_settings", PostgresCatalog::query_pg_settings),
+    ("pg_description", PostgresCatalog::query_pg_description),
+    ("pg_roles", PostgresCatalog::query_pg_roles),
+    ("pg_user", PostgresCatalog::query_pg_roles),
+    ("pg_am", PostgresCatalog::query_pg_am),
+    ("pg_operator", PostgresCatalog::query_pg_operator),
+    ("pg_cast", PostgresCatalog::query_pg_cast),
+    ("pg_enum", PostgresCatalog::query_pg_enum),
+    ("pg_range", PostgresCatalog::query_pg_range),
+    ("pg_trigger", PostgresCatalog::query_pg_trigger),
+    ("pg_depend", PostgresCatalog::query_pg_depend),
+    ("pg_aggregate", PostgresCatalog::query_pg_aggregate),
+    ("pg_sequence", PostgresCatalog::query_pg_sequence),
+    (
+        "pg_stat_user_tables",
+        PostgresCatalog::query_pg_stat_user_tables,
+    ),
+    ("pg_tables", PostgresCatalog::query_pg_tables),
+    (
+        "pg_statio_user_tables",
+        PostgresCatalog::query_pg_statio_user_tables,
+    ),
+];
+
+/// The length, or the precision and scale, of a column type as PostgreSQL
+/// stores it: plus 4, and -1 for a type without one or one too large to store.
+fn type_modifier(sql_type: &SqlType) -> i32 {
+    let packed = match sql_type {
+        SqlType::Char(length) | SqlType::Varchar(length) => i64::try_from(*length).ok(),
+        SqlType::Decimal(precision, scale) => {
+            Some((i64::from(*precision) << 16) | i64::from(*scale))
+        }
+        _ => None,
+    };
+    packed
+        .and_then(|packed| i32::try_from(packed.checked_add(4)?).ok())
+        .unwrap_or(-1)
+}
+
 impl PostgresCatalog {
+    pub(crate) fn has_table(name: &str) -> bool {
+        TABLES.iter().any(|(table, _)| *table == name)
+    }
+
+    pub(crate) fn table(&self, name: &str) -> Option<QueryResult> {
+        let (_, query) = TABLES.iter().find(|(table, _)| *table == name)?;
+        Some(query(self))
+    }
+
     pub fn new(_storage: Arc<Storage>) -> Self {
         let mut catalog = Self {
             pg_type: Vec::new(),
@@ -180,6 +306,8 @@ impl PostgresCatalog {
             pg_namespace: Vec::new(),
             pg_database: Vec::new(),
             pg_constraint: Vec::new(),
+            pg_attrdef: Vec::new(),
+            constraints: Vec::new(),
         };
 
         catalog.initialize_system_types();
@@ -305,31 +433,43 @@ impl PostgresCatalog {
         });
     }
 
+    /// Adds every table of `db` with its columns and constraints.
+    pub fn add_database(&mut self, db: &Database) {
+        for (table_oid, (table_name, table)) in (FIRST_TABLE_OID..).zip(&db.tables) {
+            self.add_user_table(table_name, table_oid, &table.columns);
+        }
+        self.constraints = db.constraints();
+        // PostgreSQL enforces a foreign key with triggers on both tables, and
+        // psql only looks for foreign keys on tables that have triggers.
+        for constraint in &self.constraints {
+            if let ConstraintKind::ForeignKey { table_index, .. } = constraint.kind {
+                for index in [constraint.table_index, table_index] {
+                    let oid = FIRST_TABLE_OID + index as u32;
+                    if let Some(class) = self.pg_class.iter_mut().find(|c| c.oid == oid) {
+                        class.relhastriggers = true;
+                    }
+                }
+            }
+        }
+        self.pg_constraint = (FIRST_CONSTRAINT_OID..)
+            .zip(&self.constraints)
+            .map(|(oid, constraint)| pg_constraint(oid, constraint))
+            .collect();
+    }
+
+    /// What `pg_get_constraintdef(oid)` returns.
+    pub(crate) fn constraint_definition(&self, oid: i64) -> Option<String> {
+        let index = usize::try_from(oid.checked_sub(FIRST_CONSTRAINT_OID.into())?).ok()?;
+        self.constraints.get(index).map(Constraint::definition)
+    }
+
+    /// Adds one table and its columns, without constraints.
     pub fn add_user_table(
         &mut self,
         table_name: &str,
         table_oid: u32,
         columns: &[crate::database::Column],
     ) {
-        use tracing::info;
-        info!(
-            "Adding user table '{}' with OID {} and {} columns",
-            table_name,
-            table_oid,
-            columns.len()
-        );
-
-        // Debug: check if columns have references
-        for col in columns {
-            if col.references.is_some() {
-                info!(
-                    "  Column '{}' has references: {:?}",
-                    col.name, col.references
-                );
-            }
-        }
-        // Track constraint OID counter
-        let mut constraint_oid = 20000 + (self.pg_constraint.len() as u32);
         // Add the table to pg_class
         self.pg_class.push(PgClass {
             oid: table_oid,
@@ -370,6 +510,7 @@ impl PostgresCatalog {
         // Add columns to pg_attribute
         for (i, column) in columns.iter().enumerate() {
             let type_oid = self.sql_type_to_oid(&column.sql_type);
+            let default = column.postgres_default();
 
             self.pg_attribute.push(PgAttribute {
                 attrelid: table_oid,
@@ -380,7 +521,7 @@ impl PostgresCatalog {
                 attnum: (i + 1) as i16,
                 attndims: 0,
                 attcacheoff: -1,
-                atttypmod: -1,
+                atttypmod: type_modifier(&column.sql_type),
                 attbyval: self.is_type_byval(type_oid),
                 attstorage: if self.is_type_varlena(type_oid) {
                     'x'
@@ -388,11 +529,9 @@ impl PostgresCatalog {
                     'p'
                 },
                 attalign: self.get_type_align(type_oid),
-                attnotnull: column.primary_key,
-                atthasdef: false,
+                attnotnull: column.primary_key || !column.nullable,
+                atthasdef: default.is_some(),
                 atthasmissing: false,
-                attidentity: ' ',
-                attgenerated: ' ',
                 attisdropped: false,
                 attislocal: true,
                 attinhcount: 0,
@@ -410,118 +549,17 @@ impl PostgresCatalog {
                 attmissingval: None,
             });
 
-            // Check for PRIMARY KEY constraint
-            if column.primary_key {
-                self.pg_constraint.push(PgConstraint {
-                    oid: constraint_oid,
-                    conname: format!("{}_pkey", table_name),
-                    connamespace: 2200, // public schema
-                    contype: 'p',       // primary key
-                    condeferrable: false,
-                    condeferred: false,
-                    convalidated: true,
-                    conrelid: table_oid,
-                    contypid: 0,
-                    conindid: 0,
-                    conparentid: 0,
-                    confrelid: 0,
-                    confupdtype: ' ',
-                    confdeltype: ' ',
-                    confmatchtype: ' ',
-                    conislocal: true,
-                    coninhcount: 0,
-                    connoinherit: false,
-                    conkey: vec![(i + 1) as i16],
-                    confkey: Vec::new(),
-                    conpfeqop: Vec::new(),
-                    conppeqop: Vec::new(),
-                    conffeqop: Vec::new(),
-                    conexclop: Vec::new(),
-                    conbin: None,
+            if let Some(adbin) = default {
+                self.pg_attrdef.push(PgAttrdef {
+                    adrelid: table_oid,
+                    adnum: (i + 1) as i16,
+                    adbin,
                 });
-                constraint_oid += 1;
             }
         }
-
-        // Add foreign key constraints based on column definitions
-        for (i, column) in columns.iter().enumerate() {
-            info!(
-                "Checking column '{}' for references: {:?}",
-                column.name, column.references
-            );
-
-            // Check if this column has a foreign key reference
-            if let Some((ref_table, ref_column)) = &column.references {
-                info!(
-                    "Column '{}' references {}.{}",
-                    column.name, ref_table, ref_column
-                );
-
-                // Determine the referenced table OID
-                // We need to map table names to their OIDs (case-insensitive)
-                let ref_table_lower = ref_table.to_lowercase();
-                let ref_table_oid = match ref_table_lower.as_str() {
-                    "users" => 16384,
-                    "products" => 16385,
-                    "orders" => 16386,
-                    "order_items" => 16387,
-                    _ => {
-                        info!("Unknown referenced table: {}", ref_table);
-                        continue;
-                    }
-                };
-
-                info!(
-                    "Creating foreign key constraint for '{}' in table '{}' -> {}.{}",
-                    column.name, table_name, ref_table, ref_column
-                );
-
-                self.pg_constraint.push(PgConstraint {
-                    oid: constraint_oid,
-                    conname: format!("{}_{}_fkey", table_name, column.name),
-                    connamespace: 2200, // public schema
-                    contype: 'f',       // foreign key
-                    condeferrable: false,
-                    condeferred: false,
-                    convalidated: true,
-                    conrelid: table_oid,
-                    contypid: 0,
-                    conindid: 0,
-                    conparentid: 0,
-                    confrelid: ref_table_oid,
-                    confupdtype: 'a',   // no action
-                    confdeltype: 'a',   // no action
-                    confmatchtype: 's', // simple
-                    conislocal: true,
-                    coninhcount: 0,
-                    connoinherit: false,
-                    conkey: vec![(i + 1) as i16],
-                    confkey: vec![1], // Assume referencing the id column (column 1)
-                    conpfeqop: vec![96], // equals operator OID
-                    conppeqop: vec![96],
-                    conffeqop: vec![96],
-                    conexclop: Vec::new(),
-                    conbin: None,
-                });
-                info!(
-                    "Added foreign key constraint with OID {} for {}_{}_fkey. Total constraints now: {}",
-                    constraint_oid,
-                    table_name,
-                    column.name,
-                    self.pg_constraint.len()
-                );
-                constraint_oid += 1;
-            }
-        }
-
-        info!(
-            "Finished adding table '{}'. Total constraints in catalog: {}",
-            table_name,
-            self.pg_constraint.len()
-        );
     }
 
-    pub fn query_pg_type(&self, where_clause: Option<&str>) -> QueryResult {
+    pub fn query_pg_type(&self) -> QueryResult {
         let columns = vec![
             "oid".to_string(),
             "typname".to_string(),
@@ -586,25 +624,6 @@ impl PostgresCatalog {
 
         let mut rows = Vec::new();
         for pg_type in &self.pg_type {
-            // Simple filtering - in a real implementation, you'd parse the WHERE clause
-            if where_clause.is_some() {
-                // For now, just include common types that clients query for
-                if ![
-                    "bool",
-                    "int4",
-                    "int8",
-                    "text",
-                    "varchar",
-                    "timestamp",
-                    "numeric",
-                    "oid",
-                ]
-                .contains(&pg_type.typname.as_str())
-                {
-                    continue;
-                }
-            }
-
             rows.push(vec![
                 Value::Integer(pg_type.oid as i64),
                 Value::Text(pg_type.typname.clone()),
@@ -644,7 +663,7 @@ impl PostgresCatalog {
         }
     }
 
-    pub fn query_pg_class(&self, where_clause: Option<&str>) -> QueryResult {
+    pub fn query_pg_class(&self) -> QueryResult {
         let columns = vec![
             "oid".to_string(),
             "relname".to_string(),
@@ -705,14 +724,6 @@ impl PostgresCatalog {
 
         let mut rows = Vec::new();
         for pg_class in &self.pg_class {
-            // Simple filtering
-            if let Some(where_clause) = where_clause
-                && where_clause.contains("relkind = 'r'")
-                && pg_class.relkind != 'r'
-            {
-                continue;
-            }
-
             rows.push(vec![
                 Value::Integer(pg_class.oid as i64),
                 Value::Text(pg_class.relname.clone()),
@@ -750,7 +761,7 @@ impl PostgresCatalog {
         }
     }
 
-    pub fn query_pg_attribute(&self, where_clause: Option<&str>) -> QueryResult {
+    pub fn query_pg_attribute(&self) -> QueryResult {
         let columns = vec![
             "attrelid".to_string(),
             "attname".to_string(),
@@ -770,6 +781,8 @@ impl PostgresCatalog {
             "attislocal".to_string(),
             "attinhcount".to_string(),
             "attcollation".to_string(),
+            "attidentity".to_string(),
+            "attgenerated".to_string(),
         ];
 
         let column_types = vec![
@@ -791,20 +804,12 @@ impl PostgresCatalog {
             SqlType::Boolean,
             SqlType::Integer,
             SqlType::Integer,
+            SqlType::Text,
+            SqlType::Text,
         ];
 
         let mut rows = Vec::new();
         for pg_attr in &self.pg_attribute {
-            // Simple filtering - ignore system columns
-            if let Some(where_clause) = where_clause {
-                if where_clause.contains("attnum > 0") && pg_attr.attnum <= 0 {
-                    continue;
-                }
-                if where_clause.contains("NOT attisdropped") && pg_attr.attisdropped {
-                    continue;
-                }
-            }
-
             rows.push(vec![
                 Value::Integer(pg_attr.attrelid as i64),
                 Value::Text(pg_attr.attname.clone()),
@@ -824,6 +829,9 @@ impl PostgresCatalog {
                 Value::Boolean(pg_attr.attislocal),
                 Value::Integer(pg_attr.attinhcount as i64),
                 Value::Integer(pg_attr.attcollation as i64),
+                // Neither an identity nor a generated column.
+                Value::Text(String::new()),
+                Value::Text(String::new()),
             ]);
         }
 
@@ -1086,10 +1094,10 @@ impl PostgresCatalog {
                 // regular table
                 // Check if this table has a primary key
                 let pk_attrs: Vec<i16> = self
-                    .pg_attribute
+                    .pg_constraint
                     .iter()
-                    .filter(|attr| attr.attrelid == pg_class.oid && attr.attnotnull)
-                    .map(|attr| attr.attnum)
+                    .filter(|con| con.conrelid == pg_class.oid && con.contype == 'p')
+                    .flat_map(|con| con.conkey.iter().copied())
                     .collect();
 
                 if !pk_attrs.is_empty() {
@@ -1130,6 +1138,28 @@ impl PostgresCatalog {
             columns,
             column_types,
             rows,
+        }
+    }
+
+    pub fn query_pg_attrdef(&self) -> QueryResult {
+        let columns = ["oid", "adrelid", "adnum", "adbin"];
+        let rows = (30000..).zip(&self.pg_attrdef).map(|(oid, def)| {
+            vec![
+                Value::Integer(oid),
+                Value::Integer(def.adrelid.into()),
+                Value::Integer(def.adnum.into()),
+                Value::Text(def.adbin.clone()),
+            ]
+        });
+        QueryResult {
+            columns: columns.map(str::to_string).to_vec(),
+            column_types: vec![
+                SqlType::Integer,
+                SqlType::Integer,
+                SqlType::Integer,
+                SqlType::Text,
+            ],
+            rows: rows.collect(),
         }
     }
 

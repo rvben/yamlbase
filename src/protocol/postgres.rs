@@ -9,23 +9,21 @@ use crate::YamlBaseError;
 use crate::config::Config;
 use crate::database::{Storage, Value};
 use crate::protocol::catalog_router::CatalogRouter;
-use crate::protocol::postgres_catalog::PostgresCatalog;
 use crate::protocol::postgres_copy::PostgresCopyProtocol;
 use crate::protocol::postgres_extended::ExtendedProtocol;
 use crate::protocol::postgres_functions::PostgresFunctionProtocol;
-use crate::protocol::postgres_information_schema::PostgresInformationSchema;
-use crate::protocol::shared_catalog::SharedCatalog;
-use crate::sql::{QueryExecutor, parse_sql};
+use crate::protocol::shared_catalog::{SharedCatalog, create_shared_catalog};
+use crate::sql::QueryExecutor;
+use crate::sql::executor::QueryResult;
 use crate::yaml::schema::SqlType;
+use sqlparser::ast::Statement;
 
 pub struct PostgresProtocol {
     config: Arc<Config>,
     executor: QueryExecutor,
     _database_name: String,
     extended_protocol: ExtendedProtocol,
-    catalog: PostgresCatalog,
-    information_schema: PostgresInformationSchema,
-    catalog_router: CatalogRouter,
+    catalog_router: Arc<CatalogRouter>,
 }
 
 #[derive(Debug, Default)]
@@ -38,40 +36,8 @@ struct ConnectionState {
 
 impl PostgresProtocol {
     pub async fn new(config: Arc<Config>, storage: Arc<Storage>) -> crate::Result<Self> {
-        let executor = QueryExecutor::new(storage.clone()).await?;
-
-        // Initialize catalog and information schema with user tables
-        let mut catalog = PostgresCatalog::new(storage.clone());
-        let mut information_schema = PostgresInformationSchema::new(storage.clone());
-
-        // Add user tables to catalog and information schema
-        let db_arc = storage.database();
-        let db = db_arc.read().await;
-
-        // Start user table OIDs at 16384 (above system range).
-        for (table_oid, (table_name, table)) in (16384..).zip(&db.tables) {
-            catalog.add_user_table(table_name, table_oid, &table.columns);
-            information_schema.add_user_table(table_name, &table.columns);
-        }
-
-        drop(db);
-
-        // Create catalog router with the populated catalog and information_schema
-        let catalog_router = CatalogRouter::new(catalog.clone(), information_schema.clone());
-
-        // Create extended protocol with catalog router
-        let catalog_router_arc = Arc::new(catalog_router.clone());
-        let extended_protocol = ExtendedProtocol::with_catalog_router(catalog_router_arc);
-
-        Ok(Self {
-            config,
-            executor,
-            _database_name: String::new(),
-            extended_protocol,
-            catalog,
-            information_schema,
-            catalog_router,
-        })
+        let shared_catalog = create_shared_catalog(storage.clone()).await?;
+        Self::new_with_shared_catalog(config, storage, shared_catalog).await
     }
 
     pub async fn new_with_shared_catalog(
@@ -81,24 +47,13 @@ impl PostgresProtocol {
     ) -> crate::Result<Self> {
         let executor = QueryExecutor::new(storage.clone()).await?;
 
-        // Get catalog data from shared state
-        let catalog_state = shared_catalog.read().await;
-        let catalog = catalog_state.postgres_catalog.clone();
-        let information_schema = catalog_state.information_schema.clone();
-        let catalog_router = catalog_state.catalog_router.clone();
-        drop(catalog_state); // Release the read lock
-
-        // Create extended protocol with catalog router
-        let catalog_router_arc = Arc::new(catalog_router.clone());
-        let extended_protocol = ExtendedProtocol::with_catalog_router(catalog_router_arc);
+        let catalog_router = shared_catalog.read().await.catalog_router.clone();
 
         Ok(Self {
             config,
             executor,
             _database_name: String::new(),
-            extended_protocol,
-            catalog,
-            information_schema,
+            extended_protocol: ExtendedProtocol::with_catalog_router(catalog_router.clone()),
             catalog_router,
         })
     }
@@ -132,6 +87,8 @@ impl PostgresProtocol {
         // Read startup message
         self.read_startup_message(&mut stream, &mut buffer, &mut state)
             .await?;
+
+        let mut skip_until_sync = false;
 
         // Main message loop
         loop {
@@ -170,32 +127,39 @@ impl PostgresProtocol {
                     let query = self.parse_query(&buffer[5..length + 1])?;
                     self.handle_query(&mut stream, &query).await?;
                 }
-                b'P' => {
-                    // Parse (extended query protocol)
-                    self.extended_protocol
-                        .handle_parse(&mut stream, &buffer[5..length + 1])
-                        .await?;
+                b'P' | b'B' | b'D' | b'E' => {
+                    // Extended query protocol. After an error, the client
+                    // expects everything up to its Sync to be skipped.
+                    if !skip_until_sync {
+                        let data = &buffer[5..length + 1];
+                        let executor = &self.executor;
+                        let protocol = &mut self.extended_protocol;
+                        let outcome = match msg_type {
+                            b'P' => protocol.handle_parse(&mut stream, data, executor).await,
+                            b'B' => protocol.handle_bind(&mut stream, data).await,
+                            b'D' => protocol.handle_describe(&mut stream, data, executor).await,
+                            _ => protocol.handle_execute(&mut stream, data, executor).await,
+                        };
+                        match outcome {
+                            Err(e @ YamlBaseError::Io(_)) => return Err(e),
+                            Err(e) => {
+                                let code = match e {
+                                    YamlBaseError::SqlParse(_) => "42601",
+                                    _ => "XX000",
+                                };
+                                self.send_error(&mut stream, code, &e.to_string()).await?;
+                                skip_until_sync = true;
+                            }
+                            Ok(()) => {}
+                        }
+                    }
                 }
-                b'B' => {
-                    // Bind (extended query protocol)
-                    self.extended_protocol
-                        .handle_bind(&mut stream, &buffer[5..length + 1])
-                        .await?;
-                }
-                b'D' => {
-                    // Describe (extended query protocol)
-                    self.extended_protocol
-                        .handle_describe(&mut stream, &buffer[5..length + 1], &self.executor)
-                        .await?;
-                }
-                b'E' => {
-                    // Execute (extended query protocol)
-                    self.extended_protocol
-                        .handle_execute(&mut stream, &buffer[5..length + 1], &self.executor)
-                        .await?;
-                }
+                // Flush: every response is written as soon as it is ready.
+                b'H' => {}
+                b'C' if skip_until_sync => {}
                 b'S' => {
                     // Sync (extended query protocol)
+                    skip_until_sync = false;
                     self.extended_protocol.handle_sync(&mut stream).await?;
                 }
                 b'C' => {
@@ -445,6 +409,14 @@ impl PostgresProtocol {
         Ok(())
     }
 
+    /// Runs a statement against the catalog or the user's tables.
+    async fn run(&self, statement: &Statement) -> crate::Result<QueryResult> {
+        match self.catalog_router.route_statement(statement)? {
+            Some(result) => Ok(result),
+            None => self.executor.execute(statement).await,
+        }
+    }
+
     async fn handle_query(&self, stream: &mut TcpStream, query: &str) -> crate::Result<()> {
         debug!("Executing query: {}", query);
 
@@ -453,9 +425,9 @@ impl PostgresProtocol {
             match PostgresCopyProtocol::parse_copy_command(query) {
                 Ok(copy_cmd) => {
                     // Execute the SELECT query from the COPY command
-                    match parse_sql(&copy_cmd.select_query) {
+                    match CatalogRouter::parse(&copy_cmd.select_query) {
                         Ok(statements) if !statements.is_empty() => {
-                            match self.executor.execute(&statements[0]).await {
+                            match self.run(&statements[0]).await {
                                 Ok(result) => {
                                     PostgresCopyProtocol::handle_copy_to_stdout(
                                         stream,
@@ -493,14 +465,7 @@ impl PostgresProtocol {
             return Ok(());
         }
 
-        // Check for catalog queries using the new CatalogRouter
-        if let Some(result) = self.catalog_router.route_query(query)? {
-            self.send_query_result(stream, &result).await?;
-            self.send_ready_for_query(stream).await?;
-            return Ok(());
-        }
-
-        // Fallback to old catalog query handler for compatibility
+        // Handle the settings and version queries clients send on connecting
         if let Some(result) = self.handle_catalog_query(query).await? {
             self.send_query_result(stream, &result).await?;
             self.send_ready_for_query(stream).await?;
@@ -508,7 +473,7 @@ impl PostgresProtocol {
         }
 
         // Parse SQL
-        let statements = match parse_sql(query) {
+        let statements = match CatalogRouter::parse(query) {
             Ok(stmts) => stmts,
             Err(e) => {
                 self.send_error(stream, "42601", &format!("Syntax error: {}", e))
@@ -519,12 +484,14 @@ impl PostgresProtocol {
         };
 
         for statement in statements {
-            match self.executor.execute(&statement).await {
+            match self.run(&statement).await {
                 Ok(result) => {
                     self.send_query_result(stream, &result).await?;
                 }
                 Err(e) => {
+                    // An error ends the query, including its later statements.
                     self.send_error(stream, "XX000", &e.to_string()).await?;
+                    break;
                 }
             }
         }
@@ -536,7 +503,7 @@ impl PostgresProtocol {
     async fn send_query_result(
         &self,
         stream: &mut TcpStream,
-        result: &crate::sql::executor::QueryResult,
+        result: &QueryResult,
     ) -> crate::Result<()> {
         // For empty results (like transaction commands), skip row description
         if !result.columns.is_empty() {
@@ -586,7 +553,7 @@ impl PostgresProtocol {
                 if matches!(val, Value::Null) {
                     row_length += 4; // Just 4 bytes for NULL (-1)
                 } else {
-                    let val_str = val.to_string();
+                    let val_str = val.postgres_text();
                     row_length += 4 + val_str.len(); // 4 bytes for value length + value
                 }
             }
@@ -599,7 +566,7 @@ impl PostgresProtocol {
                 if matches!(val, Value::Null) {
                     buf.put_i32(-1); // NULL
                 } else {
-                    let val_str = val.to_string();
+                    let val_str = val.postgres_text();
                     buf.put_i32(val_str.len() as i32);
                     buf.put_slice(val_str.as_bytes());
                 }
@@ -669,59 +636,12 @@ impl PostgresProtocol {
             .to_string())
     }
 
-    async fn handle_catalog_query(
-        &self,
-        query: &str,
-    ) -> crate::Result<Option<crate::sql::executor::QueryResult>> {
+    async fn handle_catalog_query(&self, query: &str) -> crate::Result<Option<QueryResult>> {
         let query_upper = query.trim().to_uppercase();
-
-        // Handle pg_catalog queries (with or without schema prefix)
-        if query_upper.contains("PG_TYPE") || query_upper.contains("PG_CATALOG.PG_TYPE") {
-            return Ok(Some(self.catalog.query_pg_type(Some(query))));
-        }
-
-        if query_upper.contains("PG_CLASS") || query_upper.contains("PG_CATALOG.PG_CLASS") {
-            return Ok(Some(self.catalog.query_pg_class(Some(query))));
-        }
-
-        if query_upper.contains("PG_ATTRIBUTE") || query_upper.contains("PG_CATALOG.PG_ATTRIBUTE") {
-            return Ok(Some(self.catalog.query_pg_attribute(Some(query))));
-        }
-
-        if query_upper.contains("PG_NAMESPACE") || query_upper.contains("PG_CATALOG.PG_NAMESPACE") {
-            return Ok(Some(self.catalog.query_pg_namespace()));
-        }
-
-        if query_upper.contains("PG_DATABASE") || query_upper.contains("PG_CATALOG.PG_DATABASE") {
-            return Ok(Some(self.catalog.query_pg_database()));
-        }
-
-        if query_upper.contains("PG_TABLES") || query_upper.contains("PG_CATALOG.PG_TABLES") {
-            return Ok(Some(self.catalog.query_pg_tables()));
-        }
-
-        if query_upper.contains("PG_STATIO_USER_TABLES")
-            || query_upper.contains("PG_CATALOG.PG_STATIO_USER_TABLES")
-        {
-            return Ok(Some(self.catalog.query_pg_statio_user_tables()));
-        }
-
-        // Handle information_schema queries
-        if query_upper.contains("INFORMATION_SCHEMA.TABLES") {
-            return Ok(Some(self.information_schema.query_tables(Some(query))));
-        }
-
-        if query_upper.contains("INFORMATION_SCHEMA.COLUMNS") {
-            return Ok(Some(self.information_schema.query_columns(Some(query))));
-        }
-
-        if query_upper.contains("INFORMATION_SCHEMA.SCHEMATA") {
-            return Ok(Some(self.information_schema.query_schemata(Some(query))));
-        }
 
         // Handle common introspection queries
         if query_upper.contains("SELECT VERSION()") {
-            let result = crate::sql::executor::QueryResult {
+            let result = QueryResult {
                 columns: vec!["version".to_string()],
                 column_types: vec![SqlType::Text],
                 rows: vec![vec![Value::Text(
@@ -732,7 +652,7 @@ impl PostgresProtocol {
         }
 
         if query_upper.contains("SELECT CURRENT_DATABASE()") {
-            let result = crate::sql::executor::QueryResult {
+            let result = QueryResult {
                 columns: vec!["current_database".to_string()],
                 column_types: vec![SqlType::Text],
                 rows: vec![vec![Value::Text("postgres".to_string())]],
@@ -741,7 +661,7 @@ impl PostgresProtocol {
         }
 
         if query_upper.contains("SELECT CURRENT_SCHEMA()") {
-            let result = crate::sql::executor::QueryResult {
+            let result = QueryResult {
                 columns: vec!["current_schema".to_string()],
                 column_types: vec![SqlType::Text],
                 rows: vec![vec![Value::Text("public".to_string())]],
@@ -749,23 +669,20 @@ impl PostgresProtocol {
             return Ok(Some(result));
         }
 
-        if query_upper.contains("SHOW ") {
+        if query_upper.starts_with("SHOW ") {
             return self.handle_show_command(query).await;
         }
 
         Ok(None)
     }
 
-    async fn handle_show_command(
-        &self,
-        query: &str,
-    ) -> crate::Result<Option<crate::sql::executor::QueryResult>> {
+    async fn handle_show_command(&self, query: &str) -> crate::Result<Option<QueryResult>> {
         let query_upper = query.trim().to_uppercase();
 
         if query_upper.contains("SHOW SERVER_VERSION")
             || query_upper.contains("SHOW server_version")
         {
-            let result = crate::sql::executor::QueryResult {
+            let result = QueryResult {
                 columns: vec!["server_version".to_string()],
                 column_types: vec![SqlType::Text],
                 rows: vec![vec![Value::Text("14.0".to_string())]],
@@ -776,7 +693,7 @@ impl PostgresProtocol {
         if query_upper.contains("SHOW CLIENT_ENCODING")
             || query_upper.contains("SHOW client_encoding")
         {
-            let result = crate::sql::executor::QueryResult {
+            let result = QueryResult {
                 columns: vec!["client_encoding".to_string()],
                 column_types: vec![SqlType::Text],
                 rows: vec![vec![Value::Text("UTF8".to_string())]],
@@ -785,7 +702,7 @@ impl PostgresProtocol {
         }
 
         if query_upper.contains("SHOW TIMEZONE") || query_upper.contains("SHOW timezone") {
-            let result = crate::sql::executor::QueryResult {
+            let result = QueryResult {
                 columns: vec!["TimeZone".to_string()],
                 column_types: vec![SqlType::Text],
                 rows: vec![vec![Value::Text("UTC".to_string())]],
@@ -796,7 +713,7 @@ impl PostgresProtocol {
         if query_upper.contains("SHOW TRANSACTION ISOLATION LEVEL")
             || query_upper.contains("SHOW TRANSACTION_ISOLATION")
         {
-            let result = crate::sql::executor::QueryResult {
+            let result = QueryResult {
                 columns: vec!["transaction_isolation".to_string()],
                 column_types: vec![SqlType::Text],
                 rows: vec![vec![Value::Text("read committed".to_string())]],
@@ -805,7 +722,7 @@ impl PostgresProtocol {
         }
 
         if query_upper.contains("SHOW STANDARD_CONFORMING_STRINGS") {
-            let result = crate::sql::executor::QueryResult {
+            let result = QueryResult {
                 columns: vec!["standard_conforming_strings".to_string()],
                 column_types: vec![SqlType::Text],
                 rows: vec![vec![Value::Text("on".to_string())]],
@@ -814,7 +731,7 @@ impl PostgresProtocol {
         }
 
         if query_upper.contains("SHOW ALL") {
-            let result = crate::sql::executor::QueryResult {
+            let result = QueryResult {
                 columns: vec![
                     "name".to_string(),
                     "setting".to_string(),

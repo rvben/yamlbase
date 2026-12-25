@@ -2,8 +2,13 @@
 
 mod common;
 
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use common::TestServer;
+use postgres::types::private::BytesMut;
+use postgres::types::{IsNull, ToSql, Type, to_sql_checked};
 use postgres::{Client, NoTls, SimpleQueryMessage};
+use std::error::Error;
+use uuid::Uuid;
 
 const YAML: &str = r#"
 database:
@@ -207,5 +212,53 @@ tables:
                 "{from}"
             );
         }
+    }
+}
+
+/// 9.99 in the binary format of `numeric`.
+#[derive(Debug)]
+struct Price;
+
+impl ToSql for Price {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        // Two digits in base 10000, the first of weight 0, positive, scale 2.
+        for part in [2u16, 0, 0, 2, 9, 9900] {
+            out.extend_from_slice(&part.to_be_bytes());
+        }
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::NUMERIC
+    }
+
+    to_sql_checked!();
+}
+
+#[test]
+fn a_parameter_takes_the_type_of_the_column() {
+    let (_server, mut client) = start();
+    let sold = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+    let opens = NaiveTime::from_hms_opt(8, 30, 0).unwrap();
+    let seen: NaiveDateTime = sold.and_hms_opt(10, 0, 0).unwrap();
+    let tag = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
+    let cases: [(&str, &(dyn ToSql + Sync)); 9] = [
+        ("id = $1", &1i32),
+        ("owner = $1", &1i32),
+        ("i.owner + $1 = 2", &1i32),
+        ("price = $1", &Price),
+        ("sold = $1", &sold),
+        ("seen = $1", &seen),
+        ("opens = $1", &opens),
+        ("tag = $1", &tag),
+        ("active = $1", &true),
+    ];
+    for (condition, parameter) in cases {
+        let sql = format!("SELECT id FROM items i WHERE {condition}");
+        let found = client
+            .query(&sql, &[parameter])
+            .unwrap_or_else(|e| panic!("{condition}: {e}"));
+        let found: Vec<i32> = found.iter().map(|row| row.get(0)).collect();
+        assert_eq!(found, [1], "{condition}");
     }
 }
