@@ -1,9 +1,11 @@
 use indexmap::IndexMap;
 use std::path::Path;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::database::{Column, Database, Table, Value as DbValue};
-use crate::yaml::schema::{AuthConfig, SqlType, YamlColumn, YamlDatabase};
+use crate::yaml::schema::{
+    AuthConfig, CurrentTime, DefaultExpr, SqlType, YamlColumn, YamlDatabase,
+};
 use crate::yaml::value::{YamlNumber, YamlValue};
 
 pub async fn parse_yaml_database(path: &Path) -> crate::Result<(Database, Option<AuthConfig>)> {
@@ -134,17 +136,24 @@ pub fn parse_yaml_database_str(content: &str) -> crate::Result<(Database, Option
 
         let mut table = Table::new(table_name.clone(), columns);
 
+        // Rows without a value share one default, evaluated for the first of them.
+        let mut defaults: Vec<Option<DbValue>> = vec![None; table.columns.len()];
+
         // Parse and insert data
         for row_data in yaml_table.data {
             let mut row = Vec::new();
 
-            for column in &table.columns {
+            for (index, column) in table.columns.iter().enumerate() {
                 let value = if let Some(yaml_value) = row_data.get(&column.name) {
                     parse_value(yaml_value, &column.sql_type)?
+                } else if let Some(default) = &defaults[index] {
+                    default.clone()
+                } else if let Some(default) = &column.default {
+                    let value = column_default(&table_name, column, default)?;
+                    defaults[index] = Some(value.clone());
+                    value
                 } else if column.nullable {
                     DbValue::Null
-                } else if let Some(default) = &column.default {
-                    parse_default_value(default, &column.sql_type)?
                 } else {
                     return Err(crate::YamlBaseError::Database {
                         message: format!(
@@ -383,30 +392,84 @@ fn parse_value(yaml_value: &YamlValue, sql_type: &SqlType) -> crate::Result<DbVa
     }
 }
 
-fn parse_default_value(default: &str, sql_type: &SqlType) -> crate::Result<DbValue> {
-    match default.to_uppercase().as_str() {
-        "NULL" => Ok(DbValue::Null),
-        "TRUE" => Ok(DbValue::Boolean(true)),
-        "FALSE" => Ok(DbValue::Boolean(false)),
-        "CURRENT_TIMESTAMP" => Ok(DbValue::Timestamp(chrono::Local::now().naive_local())),
-        _ => {
-            // Try to parse as the specific type
-            let yaml_value: YamlValue = match sql_type {
-                SqlType::Boolean => YamlValue::Bool(default.parse().map_err(|_| {
-                    crate::YamlBaseError::TypeConversion(format!("Invalid boolean: {}", default))
-                })?),
-                SqlType::Integer => YamlValue::Number(YamlNumber::Integer(
-                    default.parse::<i64>().map_err(|_| {
-                        crate::YamlBaseError::TypeConversion(format!(
-                            "Invalid integer: {}",
-                            default
-                        ))
-                    })?,
-                )),
-                _ => YamlValue::String(default.to_string()),
-            };
-            parse_value(&yaml_value, sql_type)
+/// The value a row gets for a column it leaves out. A default that cannot be
+/// evaluated is an error for a NOT NULL column and NULL for any other.
+fn column_default(table: &str, column: &Column, default: &str) -> crate::Result<DbValue> {
+    match parse_default_value(default, &column.sql_type) {
+        Err(error) if column.nullable => {
+            warn!(
+                "Using NULL for column '{}' of table '{}': its default {} cannot be used: {}",
+                column.name, table, default, error
+            );
+            Ok(DbValue::Null)
         }
+        Err(error) => Err(crate::YamlBaseError::TypeConversion(format!(
+            "Column '{}' of table '{}' has an invalid default {}: {}",
+            column.name, table, default, error
+        ))),
+        value => value,
+    }
+}
+
+/// Evaluates a default as written in the column definition.
+fn parse_default_value(default: &str, sql_type: &SqlType) -> crate::Result<DbValue> {
+    let text = match DefaultExpr::parse(default) {
+        DefaultExpr::Null => return Ok(DbValue::Null),
+        DefaultExpr::CurrentTime(wanted) => return current_time(sql_type, &wanted),
+        DefaultExpr::Unsupported => {
+            return Err(crate::YamlBaseError::TypeConversion(
+                "the expression is not supported".to_string(),
+            ));
+        }
+        DefaultExpr::Word(word) if *sql_type == SqlType::Integer => {
+            match word.to_uppercase().as_str() {
+                "TRUE" => return Ok(DbValue::Integer(1)),
+                "FALSE" => return Ok(DbValue::Integer(0)),
+                _ => word,
+            }
+        }
+        DefaultExpr::Text(text) | DefaultExpr::Word(text) => text,
+    };
+    match sql_type {
+        SqlType::Boolean => match text.to_lowercase().as_str() {
+            "true" | "t" | "1" => Ok(DbValue::Boolean(true)),
+            "false" | "f" | "0" => Ok(DbValue::Boolean(false)),
+            _ => Err(crate::YamlBaseError::TypeConversion(format!(
+                "Invalid boolean: {}",
+                text
+            ))),
+        },
+        SqlType::Json => serde_json::from_str(&text)
+            .map(DbValue::Json)
+            .map_err(|e| crate::YamlBaseError::TypeConversion(format!("Invalid JSON: {}", e))),
+        _ => parse_value(&YamlValue::String(text), sql_type),
+    }
+}
+
+/// The current local time as a value of `sql_type`.
+fn current_time(sql_type: &SqlType, wanted: &CurrentTime) -> crate::Result<DbValue> {
+    let now = chrono::Local::now().naive_local();
+    let value = match wanted {
+        CurrentTime::Timestamp => DbValue::Timestamp(now),
+        CurrentTime::Date => DbValue::Date(now.date()),
+        CurrentTime::Time => DbValue::Time(now.time()),
+    };
+    match (sql_type, wanted) {
+        (SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Text, _) => {
+            Ok(DbValue::Text(value.to_string()))
+        }
+        (SqlType::Timestamp, CurrentTime::Timestamp)
+        | (SqlType::Date, CurrentTime::Date)
+        | (SqlType::Time, CurrentTime::Time) => Ok(value),
+        (SqlType::Timestamp, CurrentTime::Date) => Ok(DbValue::Timestamp(
+            now.date().and_time(chrono::NaiveTime::MIN),
+        )),
+        (SqlType::Date, CurrentTime::Timestamp) => Ok(DbValue::Date(now.date())),
+        (SqlType::Time, CurrentTime::Timestamp) => Ok(DbValue::Time(now.time())),
+        _ => Err(crate::YamlBaseError::TypeConversion(format!(
+            "it does not give a value of type {:?}",
+            sql_type
+        ))),
     }
 }
 

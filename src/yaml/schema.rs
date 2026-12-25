@@ -1,6 +1,7 @@
 use crate::yaml::value::YamlValue;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YamlDatabase {
@@ -56,6 +57,7 @@ pub struct YamlColumn {
     pub is_primary_key: bool,
     pub is_nullable: bool,
     pub is_unique: bool,
+    /// The default as written in the definition, quotes included.
     pub default_value: Option<String>,
     pub references: Option<ForeignKeyRef>,
 }
@@ -68,8 +70,9 @@ pub struct ForeignKeyRef {
 
 impl YamlColumn {
     pub fn parse(name: String, type_def: &str) -> crate::Result<Self> {
-        let type_def_upper = type_def.to_uppercase();
-        let parts: Vec<&str> = type_def_upper.split_whitespace().collect();
+        let words = split_words(type_def);
+        let word = |i: usize| words.get(i).map_or("", |range| &type_def[range.clone()]);
+        let is = |i: usize, keyword: &str| word(i).eq_ignore_ascii_case(keyword);
 
         let mut column = YamlColumn {
             name,
@@ -82,43 +85,40 @@ impl YamlColumn {
         };
 
         let mut i = 0;
-        while i < parts.len() {
-            match parts[i] {
-                "PRIMARY" if i + 1 < parts.len() && parts[i + 1] == "KEY" => {
-                    column.is_primary_key = true;
-                    column.is_nullable = false;
-                    i += 2;
-                }
-                "NOT" if i + 1 < parts.len() && parts[i + 1] == "NULL" => {
-                    column.is_nullable = false;
-                    i += 2;
-                }
-                "NULL" => {
-                    column.is_nullable = true;
-                    i += 1;
-                }
-                "UNIQUE" => {
-                    column.is_unique = true;
-                    i += 1;
-                }
-                "DEFAULT" if i + 1 < parts.len() => {
-                    if i + 2 < parts.len() && parts[i + 1] == "CURRENT_TIMESTAMP" {
-                        column.default_value = Some("CURRENT_TIMESTAMP".to_string());
-                        i += 2;
-                    } else {
-                        let words = default_words(&parts[i + 1..]);
-                        column.default_value = Some(parts[i + 1..i + 1 + words].join(" "));
-                        i += 1 + words;
+        while i < words.len() {
+            if is(i, "PRIMARY") && is(i + 1, "KEY") {
+                column.is_primary_key = true;
+                column.is_nullable = false;
+                i += 2;
+            } else if is(i, "NOT") && is(i + 1, "NULL") {
+                column.is_nullable = false;
+                i += 2;
+            } else if is(i, "NULL") {
+                column.is_nullable = true;
+                i += 1;
+            } else if is(i, "UNIQUE") {
+                column.is_unique = true;
+                i += 1;
+            } else if is(i, "DEFAULT") && i + 1 < words.len() {
+                let start = words[i + 1].start;
+                i += 2;
+                // An operator or parenthesis continues the expression up to the
+                // next clause of the definition.
+                if word(i).starts_with(|c: char| "+-*/%|&#^<>=!~:([".contains(c)) || is(i, "AT") {
+                    while i < words.len() && !CLAUSES.iter().any(|clause| is(i, clause)) {
+                        i += 1;
                     }
                 }
-                "REFERENCES" if i + 1 < parts.len() => {
-                    let clause = parts[i + 1..].join(" ");
-                    let (reference, rest) = parse_reference(&column.name, &clause)?;
-                    tracing::debug!("Parsed reference: {:?}", reference);
-                    column.references = reference;
-                    i = parts.len() - rest.split_whitespace().count();
-                }
-                _ => i += 1,
+                column.default_value = Some(type_def[start..words[i - 1].end].to_string());
+            } else if is(i, "REFERENCES") && i + 1 < words.len() {
+                let clause = &type_def[words[i + 1].start..];
+                let (reference, rest) = parse_reference(&column.name, clause)?;
+                tracing::debug!("Parsed reference: {:?}", reference);
+                column.references = reference;
+                let rest_start = type_def.len() - rest.len();
+                i = words.partition_point(|range| range.start < rest_start);
+            } else {
+                i += 1;
             }
         }
 
@@ -171,22 +171,99 @@ impl YamlColumn {
     }
 }
 
-/// How many words the default value at the start of `words` takes: all words up
-/// to the closing quote if it is a quoted string, otherwise one.
-fn default_words(words: &[&str]) -> usize {
-    if !words[0].starts_with('\'') {
-        return 1;
+/// Splits a column definition at whitespace, keeping a quoted string (in which
+/// a quote is written twice) in one piece. A quote that is never closed does not
+/// hold anything together.
+fn split_words(text: &str) -> Vec<Range<usize>> {
+    let mut words = Vec::new();
+    let mut start = 0;
+    loop {
+        let rest = &text[start..];
+        start += rest.len() - rest.trim_start().len();
+        let rest = &text[start..];
+        if rest.is_empty() {
+            return words;
+        }
+        let mut in_string = false;
+        let end = rest.find(|c: char| {
+            in_string ^= c == '\'';
+            !in_string && c.is_whitespace()
+        });
+        let length = match end {
+            None if in_string => rest.find(char::is_whitespace).unwrap_or(rest.len()),
+            end => end.unwrap_or(rest.len()),
+        };
+        words.push(start..start + length);
+        start += length;
     }
-    // A quote inside the string is doubled, so the string is complete once the
-    // number of quotes is even.
-    let mut quotes = 0;
-    for (index, word) in words.iter().enumerate() {
-        quotes += word.matches('\'').count();
-        if quotes % 2 == 0 {
-            return index + 1;
+}
+
+/// The words that start a clause of a column definition.
+const CLAUSES: [&str; 11] = [
+    "AUTO_INCREMENT",
+    "CHECK",
+    "COLLATE",
+    "COMMENT",
+    "CONSTRAINT",
+    "NOT",
+    "NULL",
+    "ON",
+    "PRIMARY",
+    "REFERENCES",
+    "UNIQUE",
+];
+
+/// The current time as `DEFAULT` can ask for it.
+#[derive(Debug, PartialEq)]
+pub(crate) enum CurrentTime {
+    Timestamp,
+    Date,
+    Time,
+}
+
+/// What the text after `DEFAULT` stands for.
+#[derive(Debug, PartialEq)]
+pub(crate) enum DefaultExpr {
+    Null,
+    /// A quoted string, without its quotes.
+    Text(String),
+    CurrentTime(CurrentTime),
+    /// A number, `TRUE`, `FALSE` or an unquoted word.
+    Word(String),
+    /// Any other expression, such as a function call.
+    Unsupported,
+}
+
+impl DefaultExpr {
+    pub fn parse(written: &str) -> Self {
+        if let Some(inner) = written
+            .strip_prefix('\'')
+            .and_then(|rest| rest.strip_suffix('\''))
+            && !inner.replace("''", "").contains('\'')
+        {
+            return Self::Text(inner.replace("''", "'"));
+        }
+        // `NOW()` and `CURRENT_TIMESTAMP(6)` have parentheses that change nothing.
+        let upper = written.to_uppercase();
+        let name = match upper.split_once('(') {
+            Some((name, argument)) if argument.find(['(', ')']) == Some(argument.len() - 1) => {
+                name.trim_end()
+            }
+            _ => upper.as_str(),
+        };
+        match name {
+            "NULL" => Self::Null,
+            "CURRENT_TIMESTAMP" | "LOCALTIMESTAMP" | "NOW" => {
+                Self::CurrentTime(CurrentTime::Timestamp)
+            }
+            "CURRENT_DATE" | "CURDATE" => Self::CurrentTime(CurrentTime::Date),
+            "CURRENT_TIME" | "LOCALTIME" | "CURTIME" => Self::CurrentTime(CurrentTime::Time),
+            _ if written.contains(|c: char| "('".contains(c) || c.is_whitespace()) => {
+                Self::Unsupported
+            }
+            _ => Self::Word(written.to_string()),
         }
     }
-    1
 }
 
 /// Reads `table(column)`, with whitespace allowed around the parentheses, from

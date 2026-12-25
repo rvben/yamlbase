@@ -169,14 +169,17 @@ When auth is specified in the YAML file, it overrides command-line arguments. Th
 - `PRIMARY KEY` - Unique identifier for the table
 - `NOT NULL` - Column cannot contain NULL values
 - `UNIQUE` - All values must be unique
-- `DEFAULT <value>` - Default value for new rows
+- `DEFAULT <value>` - Value for rows that leave the column out; a column set to `null` stays NULL
 - `REFERENCES table(column)` - Foreign key reference
 
-### Special Default Values
+### Default Values
 
-- `CURRENT_TIMESTAMP` - Current date and time
-- `true` / `false` - Boolean values
-- String, number, or NULL values
+- `5`, `-1.5`, `true`, `false`, `NULL` - Numbers, booleans and NULL
+- `'pending'` - Text in single quotes; write a quote inside it twice (`'it''s'`)
+- `CURRENT_TIMESTAMP`, `NOW()`, `CURRENT_DATE`, `CURRENT_TIME` - The time at which the file was loaded
+
+Other expressions, such as `nextval('seq')`, are not evaluated. A nullable column
+gets NULL and a warning is logged; for a `NOT NULL` column it is an error.
 
 ### Reading Values
 

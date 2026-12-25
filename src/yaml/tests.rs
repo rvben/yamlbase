@@ -217,7 +217,7 @@ fn reference(type_def: &str) -> crate::Result<Option<(String, String)>> {
 
 #[test]
 fn test_references_are_read_with_any_spacing() {
-    let users_id = Some(("USERS".to_string(), "ID".to_string()));
+    let users_id = Some(("users".to_string(), "id".to_string()));
     for type_def in [
         "INTEGER REFERENCES users(id)",
         "INTEGER REFERENCES users (id)",
@@ -273,13 +273,13 @@ fn test_words_in_a_quoted_default_are_not_constraints() {
     for (type_def, default) in [
         (
             "TEXT DEFAULT 'see references (appendix)'",
-            "'SEE REFERENCES (APPENDIX)'",
+            "'see references (appendix)'",
         ),
         (
             "TEXT DEFAULT 'it''s unique, references x)y('",
-            "'IT''S UNIQUE, REFERENCES X)Y('",
+            "'it''s unique, references x)y('",
         ),
-        ("TEXT DEFAULT 'pending'", "'PENDING'"),
+        ("TEXT DEFAULT 'pending'", "'pending'"),
         ("TEXT DEFAULT ''", "''"),
         ("INTEGER DEFAULT 5", "5"),
     ] {
@@ -292,7 +292,7 @@ fn test_words_in_a_quoted_default_are_not_constraints() {
         let column = parse(&format!("{type_def} NOT NULL REFERENCES users(id)")).unwrap();
         assert_eq!(column.default_value.as_deref(), Some(default), "{type_def}");
         assert!(!column.is_nullable, "{type_def}");
-        assert_eq!(column.references.unwrap().table, "USERS", "{type_def}");
+        assert_eq!(column.references.unwrap().table, "users", "{type_def}");
     }
 }
 
@@ -304,6 +304,148 @@ fn load_cell(column_type: &str, literal: &str) -> crate::Result<crate::database:
     );
     let (database, _) = crate::yaml::parse_yaml_database_str(&yaml)?;
     Ok(database.get_table("t").unwrap().rows[0][1].clone())
+}
+
+/// The value a row gets when it leaves out its `v` column.
+fn missing_cell(column_type: &str) -> crate::Result<crate::database::Value> {
+    let yaml = format!(
+        "database:\n  name: d\ntables:\n  t:\n    columns:\n      id: \"INTEGER PRIMARY KEY\"\n      v: \"{column_type}\"\n    data:\n      - id: 1\n"
+    );
+    let (database, _) = crate::yaml::parse_yaml_database_str(&yaml)?;
+    Ok(database.get_table("t").unwrap().rows[0][1].clone())
+}
+
+#[test]
+fn test_a_missing_value_takes_the_default() {
+    use crate::database::Value;
+    let text = |s: &str| Value::Text(s.to_string());
+    for (type_def, expected) in [
+        ("INTEGER DEFAULT 5", Value::Integer(5)),
+        ("INTEGER default 5", Value::Integer(5)),
+        ("INTEGER DEFAULT '5'", Value::Integer(5)),
+        ("INTEGER DEFAULT -5", Value::Integer(-5)),
+        ("INTEGER DEFAULT TRUE", Value::Integer(1)),
+        ("VARCHAR(20) DEFAULT 'pending'", text("pending")),
+        ("TEXT DEFAULT 'Two Words'", text("Two Words")),
+        ("TEXT DEFAULT 'it''s'", text("it's")),
+        ("TEXT DEFAULT ''", text("")),
+        ("TEXT DEFAULT 'NULL'", text("NULL")),
+        ("TEXT DEFAULT 'true'", text("true")),
+        (
+            "TEXT DEFAULT 'CURRENT_TIMESTAMP'",
+            text("CURRENT_TIMESTAMP"),
+        ),
+        ("TEXT DEFAULT Draft", text("Draft")),
+        ("BOOLEAN DEFAULT true", Value::Boolean(true)),
+        ("BOOLEAN DEFAULT FALSE", Value::Boolean(false)),
+        ("BOOLEAN DEFAULT 1", Value::Boolean(true)),
+        ("BOOLEAN DEFAULT 'f'", Value::Boolean(false)),
+        ("JSON DEFAULT '{}'", Value::Json(serde_json::json!({}))),
+    ] {
+        assert_eq!(missing_cell(type_def).unwrap(), expected, "{type_def}");
+        let required = format!("{type_def} NOT NULL");
+        assert_eq!(missing_cell(&required).unwrap(), expected, "{required}");
+    }
+    for type_def in ["TEXT", "TEXT DEFAULT NULL"] {
+        assert_eq!(missing_cell(type_def).unwrap(), Value::Null, "{type_def}");
+    }
+}
+
+#[test]
+fn test_an_explicit_null_does_not_take_the_default() {
+    assert_eq!(
+        load_cell("INTEGER DEFAULT 5", "null").unwrap(),
+        crate::database::Value::Null
+    );
+}
+
+#[test]
+fn test_the_current_time_as_a_default_fits_the_column_type() {
+    use crate::database::Value;
+    let matches = |type_def: &str, expected: fn(&Value) -> bool| {
+        let value = missing_cell(type_def).unwrap();
+        assert!(expected(&value), "{type_def}: {value:?}");
+    };
+    for default in ["CURRENT_TIMESTAMP", "current_timestamp", "NOW()", "now()"] {
+        matches(&format!("TIMESTAMP DEFAULT {default}"), |v| {
+            matches!(v, Value::Timestamp(_))
+        });
+    }
+    matches("TIMESTAMP DEFAULT CURRENT_TIMESTAMP(6)", |v| {
+        matches!(v, Value::Timestamp(_))
+    });
+    matches("DATE DEFAULT CURRENT_DATE", |v| matches!(v, Value::Date(_)));
+    matches("DATE DEFAULT CURRENT_TIMESTAMP", |v| {
+        matches!(v, Value::Date(_))
+    });
+    matches(
+        "TIMESTAMP DEFAULT CURRENT_DATE",
+        |v| matches!(v, Value::Timestamp(at) if at.time() == chrono::NaiveTime::MIN),
+    );
+    matches("TIME DEFAULT CURRENT_TIME", |v| matches!(v, Value::Time(_)));
+    matches(
+        "TEXT DEFAULT CURRENT_DATE",
+        |v| matches!(v, Value::Text(text) if text.len() == "2025-01-31".len()),
+    );
+}
+
+#[test]
+fn test_an_unusable_default_is_null_or_an_error() {
+    for type_def in [
+        "INTEGER DEFAULT nextval('seq')",
+        "INTEGER DEFAULT 'abc'",
+        "INTEGER DEFAULT CURRENT_TIMESTAMP",
+        "BOOLEAN DEFAULT maybe",
+        "JSON DEFAULT '{'",
+        "DATE DEFAULT 'soon'",
+        "DATE DEFAULT CURRENT_TIME",
+        "TIME DEFAULT CURRENT_DATE",
+        // Part of an expression is not its value.
+        "INTEGER DEFAULT 5 * 60",
+        "INTEGER DEFAULT 5 + 1",
+        "TEXT DEFAULT lower ('X')",
+        "TEXT DEFAULT 'pending' || '_x'",
+        "TIMESTAMP DEFAULT CURRENT_TIMESTAMP + INTERVAL '1 day'",
+        "TIMESTAMP DEFAULT now() - make_interval(1)",
+        "TIMESTAMP DEFAULT now() AT TIME ZONE 'utc'",
+        // The quote is never closed.
+        "TEXT DEFAULT 'open",
+    ] {
+        assert_eq!(
+            missing_cell(type_def).unwrap(),
+            crate::database::Value::Null,
+            "{type_def}"
+        );
+        let error = missing_cell(&format!("{type_def} NOT NULL"))
+            .expect_err(type_def)
+            .to_string();
+        assert!(
+            error.contains("'v'") && error.contains("'t'") && error.contains("default"),
+            "{type_def}: {error}"
+        );
+    }
+    // A row with a value does not need the default.
+    assert_eq!(
+        load_cell("INTEGER DEFAULT 5 * 60 NOT NULL", "1").unwrap(),
+        crate::database::Value::Integer(1)
+    );
+}
+
+#[test]
+fn test_clauses_after_a_default_are_not_part_of_it() {
+    use crate::database::Value;
+    for clause in [
+        "CHECK (v > 0)",
+        "COMMENT 'a number'",
+        "UNIQUE",
+        "REFERENCES t(id)",
+        "AUTO_INCREMENT",
+    ] {
+        let type_def = format!("INTEGER DEFAULT 5 {clause}");
+        assert_eq!(missing_cell(&type_def).unwrap(), Value::Integer(5));
+    }
+    let value = missing_cell("TIMESTAMP DEFAULT now() ON UPDATE CURRENT_TIMESTAMP").unwrap();
+    assert!(matches!(value, Value::Timestamp(_)), "{value:?}");
 }
 
 #[test]
