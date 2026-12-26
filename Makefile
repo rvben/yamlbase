@@ -1,4 +1,4 @@
-.PHONY: all build test bench clean run docker-build docker-run help bump-version release publish-crate check
+.PHONY: all build test bench clean run docker-build docker-run help release-patch release-minor release-major publish-crate check
 
 # Note: Integration tests that spawn servers are excluded from CI coverage runs
 # due to timing/resource issues in the coverage environment. Use 'make coverage-full'
@@ -223,25 +223,16 @@ integration-test:
 	kill $$PG_PID $$MYSQL_PID 2>/dev/null || true; \
 	pkill yamlbase || true
 
-# Version bump helper
-bump-version:
-	@if [ -z "$(VERSION)" ]; then echo "Usage: make bump-version VERSION=0.2.5"; exit 1; fi
-	@echo "Bumping version to $(VERSION)..."
-	@sed -i.bak 's/^version = ".*"/version = "$(VERSION)"/' Cargo.toml && rm Cargo.toml.bak
-	@cargo build --quiet # This updates Cargo.lock
-	@git add Cargo.toml Cargo.lock
-	@git commit -m "chore: Bump version to $(VERSION)"
-	@echo "✅ Version bumped to $(VERSION)"
+# Release with vership: it runs the checks, bumps Cargo.toml and Cargo.lock,
+# writes the changelog, commits, tags vX.Y.Z and pushes the branch and tag.
+release-patch:
+	vership bump patch
 
-# Create a release (bump version, tag, and push)
-release:
-	@if [ -z "$(VERSION)" ]; then echo "Usage: make release VERSION=0.2.5"; exit 1; fi
-	@echo "Creating release $(VERSION)..."
-	@$(MAKE) bump-version VERSION=$(VERSION)
-	@git tag -a v$(VERSION) -m "Release v$(VERSION)"
-	@git push origin main
-	@git push origin v$(VERSION)
-	@echo "✅ Release v$(VERSION) created and pushed"
+release-minor:
+	vership bump minor
+
+release-major:
+	vership bump major
 
 # Publish to crates.io
 publish-crate:
@@ -304,8 +295,7 @@ release-check:
 	@echo "✅ All checks passed! Ready for release."
 	@echo ""
 	@echo "Next steps:"
-	@echo "  1. Run 'make release-prep' to prepare the release"
-	@echo "  2. Push the tag to trigger the release workflow"
+	@echo "  make release-patch (or release-minor / release-major)"
 
 # Help target
 help:
@@ -348,6 +338,9 @@ help:
 	@echo "Release:"
 	@echo "  make release-check        - Check if ready for release"
 	@echo "  make release-prep         - Prepare a new release"
+	@echo "  make release-patch        - Release a patch version with vership"
+	@echo "  make release-minor        - Release a minor version with vership"
+	@echo "  make release-major        - Release a major version with vership"
 	@echo "  make publish-crate        - Publish to crates.io"
 	@echo "  make publish-crate-dry    - Dry run crates.io publish"
 	@echo ""

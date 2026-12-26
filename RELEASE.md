@@ -11,12 +11,12 @@ This document outlines the release process for yamlbase.
 
 ## Pre-release Checklist
 
-1. **Update Version**
-   - Update version in `Cargo.toml`
-   - Run `cargo check` to ensure version is valid
+1. **Version and changelog**
+   - Do not edit them by hand: [vership](https://github.com/rvben/vership)
+     bumps the version in `Cargo.toml` and `Cargo.lock` and writes the
+     CHANGELOG.md entry from the conventional commits.
 
 2. **Update Documentation**
-   - Update CHANGELOG.md with release notes
    - Update README.md if needed
    - Ensure all examples are up to date
 
@@ -52,17 +52,17 @@ This document outlines the release process for yamlbase.
 
 ## Release Steps
 
-1. **Commit Changes**
+1. **Bump, tag and push**
    ```bash
-   git add -A
-   git commit -m "chore: prepare release v0.0.1"
-   git push origin main
+   make release-patch   # or release-minor / release-major
    ```
+   vership checks the working tree and branch, runs the checks, bumps the
+   version, writes the changelog, commits, tags `vX.Y.Z` and pushes the
+   branch and the tag together. Preview with `vership bump patch --dry-run`.
 
-2. **Create and Push Tag**
+2. **Confirm it published**
    ```bash
-   git tag -a v0.0.1 -m "Release version 0.0.1"
-   git push origin v0.0.1
+   vership verify X.Y.Z
    ```
 
 3. **Monitor CI/CD**
@@ -87,9 +87,6 @@ This document outlines the release process for yamlbase.
    - Create announcement for relevant channels
    - Update project website/docs if applicable
 
-2. **Prepare for Next Release**
-   - Update version in Cargo.toml to next development version
-   - Add new "Unreleased" section to CHANGELOG.md
 
 ## Versioning Strategy
 
