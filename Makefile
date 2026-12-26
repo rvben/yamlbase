@@ -1,4 +1,4 @@
-.PHONY: all build test bench clean run docker-build docker-run help release-patch release-minor release-major publish-crate check
+.PHONY: all build test bench clean run docker-build docker-verify docker-ci docker-run help release-patch release-minor release-major publish-crate check
 
 # Note: Integration tests that spawn servers are excluded from CI coverage runs
 # due to timing/resource issues in the coverage environment. Use 'make coverage-full'
@@ -57,6 +57,12 @@ install-psql-windows:
 .PHONY: test-psql-windows
 test-psql-windows:
 	pwsh -NoProfile -File scripts/test-psql-windows.ps1
+
+# Check that the runner provides the PostgreSQL and MySQL clients the client tests use.
+.PHONY: verify-db-clients
+verify-db-clients:
+	psql --version
+	mysql --version
 
 # Builds psql from the pinned PostgreSQL source release into PSQL_PREFIX.
 PSQL_PREFIX ?= $(HOME)/.cache/yamlbase-psql
@@ -158,6 +164,17 @@ docker-push-dockerhub: docker-login docker-buildx
 		-t docker.io/rvben/yamlbase:latest \
 		--push .
 
+
+# Check that the Docker daemon and buildx are available.
+docker-verify:
+	docker info --format '{{.ServerVersion}}'
+	docker buildx version
+
+# Build the linux/amd64 image with the default builder and smoke-test it offline.
+docker-ci:
+	docker buildx build --builder default --platform linux/amd64 --load \
+		--build-arg CARGO_BUILD_JOBS=1 -t yamlbase:ci .
+	docker run --rm --network none yamlbase:ci --version
 
 # Run with Docker
 docker-run:
