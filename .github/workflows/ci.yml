@@ -45,9 +45,7 @@ jobs:
 
       - name: Verify provisioned database clients (Linux)
         if: matrix.os == 'ubuntu-latest'
-        run: |
-          psql --version
-          mysql --version
+        run: make verify-db-clients
 
       - name: Cache PostgreSQL client (macOS)
         if: matrix.os == 'macos-15'
@@ -137,15 +135,10 @@ jobs:
           persist-credentials: false
 
       - name: Verify the Docker daemon
-        run: |
-          docker info --format '{{.ServerVersion}}'
-          docker buildx version
+        run: make docker-verify
 
       - name: Build and smoke-test the Linux image
-        run: |
-          docker buildx build --builder default --platform linux/amd64 --load \
-            --build-arg CARGO_BUILD_JOBS=1 -t yamlbase:ci .
-          docker run --rm --network none yamlbase:ci --version
+        run: make docker-ci
 
   # Integration tests are run locally as part of release preparation
   # due to timing/resource issues in CI environments
