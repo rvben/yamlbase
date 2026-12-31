@@ -19,7 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Async runtime and networking
-tokio = { version = "1.54", features = ["full"] }
+tokio = { version = "1.55", features = ["full"] }
 bytes = "1.12.2"
 futures = "0.3"
 
@@ -39,14 +39,14 @@ clap = { version = "4.6", features = ["derive", "env"] }
 anyhow = "1.0"
 thiserror = "1.0"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
 
 # Performance and utilities
 dashmap = "6.2"
 chrono = { version = "0.4", features = ["serde"] }
-uuid = { version = "1.29", features = ["v4", "serde"] }
+uuid = { version = "1.30", features = ["v4", "serde"] }
 rust_decimal = "1.43"
-indexmap = { version = "2.14", features = ["serde"] }
+indexmap = { version = "2.15", features = ["serde"] }
 
 # Authentication
 sha2 = "0.10"
